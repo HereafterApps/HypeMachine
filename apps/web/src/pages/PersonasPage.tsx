@@ -1,130 +1,114 @@
-import { useState } from 'react';
-import { api, type Persona } from '../api';
-import { StatusBadge, useLoad } from '../components/util';
+// Copyright (c) 2026 Raahil Kulshreshtha
 
-/** Build-spec §5 Screen 1 — persona list / create. Disclosure is required. */
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api, type PersonaListItem } from '../api';
+import { Check } from '../components/Field';
+import { PersonaAvatar, faceUrlOf } from '../components/PersonaAvatar';
+import { EmptyState, ErrorBox, Loading, StatusBadge, useLoad } from '../components/util';
+import { formatHandle, label, platformLabel } from '../lib/format';
+
+function PersonaCard({ persona }: { persona: PersonaListItem }) {
+  const activeCampaigns = persona.campaigns.filter((campaign) => campaign.status === 'ACTIVE').length;
+  const connected = persona.platformAccounts.filter((account) => account.authStatus === 'CONNECTED');
+  const other = persona.platformAccounts.filter((account) => account.authStatus !== 'CONNECTED');
+
+  return (
+    <Link to={`/personas/${persona.id}`} className={`card card-link persona-card${persona.status === 'ARCHIVED' ? ' dimmed' : ''}`}>
+      <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+        <PersonaAvatar name={persona.name} url={faceUrlOf(persona.assets)} />
+        <div className="grow" style={{ minWidth: 0 }}>
+          <div className="row">
+            <span className="card-title" style={{ margin: 0 }}>
+              {persona.name}
+            </span>
+            <StatusBadge status={persona.status} />
+          </div>
+          <div className="muted small">{label(persona.personaType)}</div>
+        </div>
+      </div>
+      <p className="small clamp-3">{persona.description || <span className="muted">No description yet.</span>}</p>
+      <div className="row small">
+        <span>
+          <strong>{activeCampaigns}</strong> <span className="muted">active campaign(s)</span>
+        </span>
+        <span>
+          <strong>{persona._count.generatedContent}</strong> <span className="muted">content item(s)</span>
+        </span>
+        <span>
+          <strong>{persona._count.memories}</strong> <span className="muted">memories</span>
+        </span>
+      </div>
+      <div className="row small" style={{ marginTop: 8 }}>
+        {persona.platformAccounts.length === 0 && <span className="muted">No platform accounts connected</span>}
+        {connected.map((account) => (
+          <span key={`${account.platform}-${account.handle}`} className="badge auth-CONNECTED" title={`${formatHandle(account.handle)}: connected`}>
+            {platformLabel(account.platform)}
+          </span>
+        ))}
+        {other.map((account) => (
+          <span
+            key={`${account.platform}-${account.handle}`}
+            className={`badge auth-${account.authStatus}`}
+            title={`${formatHandle(account.handle)}: ${label(account.authStatus)}`}
+          >
+            {platformLabel(account.platform)}
+            {account.authStatus === 'EXPIRED' ? ' (expired)' : ''}
+          </span>
+        ))}
+      </div>
+      <div className="note" style={{ marginTop: 8 }}>
+        Disclosure: "{persona.disclosureText}"
+      </div>
+    </Link>
+  );
+}
+
+/** Persona list (product-plan section 6.3). Personas are durable; campaigns come and go. */
 export function PersonasPage() {
-  const { data: personas, error, loading, reload } = useLoad(() => api.get<Persona[]>('/personas'));
-  const [showForm, setShowForm] = useState(false);
+  const { data: personas, error, loading } = useLoad(() => api.get<PersonaListItem[]>('/personas'));
+  const [showArchived, setShowArchived] = useState(false);
+
+  const archivedCount = personas?.filter((persona) => persona.status === 'ARCHIVED').length ?? 0;
+  const visible = personas?.filter((persona) => showArchived || persona.status !== 'ARCHIVED') ?? [];
 
   return (
     <>
       <div className="page-head">
-        <h1>Personas</h1>
-        <button onClick={() => setShowForm((v) => !v)}>{showForm ? 'Close' : '+ New Persona'}</button>
+        <div>
+          <h1>Personas</h1>
+          <p className="page-sub">Disclosed AI characters. Each one keeps its voice, look and memory across campaigns.</p>
+        </div>
+        <Link className="button" to="/personas/new">
+          New persona
+        </Link>
       </div>
-      {error && <div className="errbox">{error}</div>}
-      {showForm && (
-        <PersonaForm
-          onCreated={() => {
-            setShowForm(false);
-            reload();
-          }}
-        />
+      <ErrorBox message={error} />
+      {loading && !personas && <Loading />}
+      {archivedCount > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <Check checked={showArchived} onChange={setShowArchived}>
+            Show {archivedCount} archived persona(s)
+          </Check>
+        </div>
       )}
-      {loading && <p className="muted">Loading…</p>}
       <div className="grid">
-        {personas?.map((persona) => (
-          <div className="card" key={persona.id}>
-            <div className="row">
-              <span className="card-title">🤖 {persona.name}</span>
-              <StatusBadge status={persona.status} />
-            </div>
-            <div className="muted small">{persona.personaType}</div>
-            <p className="small">{persona.description || <span className="muted">No description</span>}</p>
-            <div className="small muted">
-              {persona.campaigns?.filter((c) => c.status === 'ACTIVE').length ?? 0} active campaign(s) ·{' '}
-              {persona.platformAccounts?.length ?? 0} platform account(s)
-            </div>
-            <div className="small note">Disclosure: “{persona.disclosureText}”</div>
-          </div>
+        {visible.map((persona) => (
+          <PersonaCard key={persona.id} persona={persona} />
         ))}
       </div>
-      {personas?.length === 0 && !loading && (
-        <p className="muted">No personas yet. Create one — the disclosure text is mandatory and shown on every channel.</p>
+      {personas && visible.length === 0 && (
+        <EmptyState title={archivedCount > 0 ? 'All personas are archived' : 'No personas yet'}>
+          {archivedCount > 0 ? (
+            'Show the archived ones above to restore one, or create a new persona.'
+          ) : (
+            <>
+              A persona is the character that posts. <Link to="/personas/new">Create your first persona</Link>:
+              the wizard starts from a template and asks for the mandatory AI disclosure text.
+            </>
+          )}
+        </EmptyState>
       )}
     </>
-  );
-}
-
-function PersonaForm({ onCreated }: { onCreated: () => void }) {
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({
-    name: '',
-    personaType: 'VIRTUAL_INFLUENCER',
-    description: '',
-    backstory: '',
-    tone: '',
-    speakingStyle: '',
-    humorStyle: '',
-    disclosureText: 'Virtual AI-driven character.',
-  });
-  const set = (key: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
-    setForm((f) => ({ ...f, [key]: e.target.value }));
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await api.post('/personas', form);
-      onCreated();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form className="card stack" onSubmit={submit}>
-      {error && <div className="errbox">{error}</div>}
-      <div className="row">
-        <label className="field" style={{ flex: 2 }}>
-          Name
-          <input required value={form.name} onChange={set('name')} placeholder="Professor Steve" />
-        </label>
-        <label className="field" style={{ flex: 1 }}>
-          Type
-          <select value={form.personaType} onChange={set('personaType')}>
-            {['VIRTUAL_INFLUENCER', 'PROFESSOR', 'EXPERT', 'BRAND_MASCOT', 'CARTOON', 'FACELESS_CHANNEL', 'CUSTOM'].map(
-              (t) => (
-                <option key={t}>{t}</option>
-              ),
-            )}
-          </select>
-        </label>
-      </div>
-      <label className="field">
-        Description
-        <input value={form.description} onChange={set('description')} />
-      </label>
-      <label className="field">
-        Backstory / personality
-        <textarea value={form.backstory} onChange={set('backstory')} />
-      </label>
-      <div className="row">
-        <label className="field" style={{ flex: 1 }}>
-          Tone
-          <input value={form.tone} onChange={set('tone')} placeholder="warm, blunt, amused" />
-        </label>
-        <label className="field" style={{ flex: 1 }}>
-          Speaking style
-          <input value={form.speakingStyle} onChange={set('speakingStyle')} placeholder="short sentences, dry jokes" />
-        </label>
-        <label className="field" style={{ flex: 1 }}>
-          Humor
-          <input value={form.humorStyle} onChange={set('humorStyle')} />
-        </label>
-      </div>
-      <label className="field">
-        Disclosure text (required — shown on every channel; the persona is openly AI)
-        <input required value={form.disclosureText} onChange={set('disclosureText')} />
-      </label>
-      <div>
-        <button disabled={busy}>Create persona</button>
-      </div>
-    </form>
   );
 }

@@ -1,6 +1,6 @@
-// Hype Machine data model — product-plan.md §5.
+// Hype Machine data model - product-plan.md section 5.
 // Embeddings are stored as Json in v1; pgvector migration when memory
-// search ships (§3.1).
+// search ships (section 3.1).
 
 generator client {
   provider = "prisma-client-js"
@@ -70,12 +70,12 @@ enum AssetType {
 }
 
 enum CampaignType {
-  // Canonical (build-spec §4.3)
+  // Canonical (build-spec section 4.3)
   PRODUCT_HYPE
   EDUCATION
   DEBUNK
   CIVIC_MECHANICS
-  // Legacy (product-plan §5.5) — still valid
+  // Legacy (product-plan section 5.5) - still valid
   APP_PROMOTION
   BRAND_AWARENESS
   PRODUCT_LAUNCH
@@ -236,6 +236,10 @@ model Persona {
   defaultLanguage     String       @default("en")
   defaultPlatformTone Json?
   memoryEnabled       Boolean      @default(true)
+  // Video pipeline defaults: provider voice/avatar ids and framing.
+  voiceId             String?
+  avatarId            String?
+  cameraStyle         String?
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
 
@@ -291,10 +295,10 @@ model Campaign {
   status             EntityStatus    @default(ACTIVE)
   campaignType       CampaignType    @default(CUSTOM)
   objective          String          @default("")
-  // Campaign subject/topic (build-spec §4.3) — also the key for the
-  // cross-persona coordination check (§2.4). Defaults to productName.
+  // Campaign subject/topic (build-spec section 4.3) - also the key for the
+  // cross-persona coordination check (section 2.4). Defaults to productName.
   subject            String?
-  // Learning-loop target (build-spec §2.7); mission types are locked to
+  // Learning-loop target (build-spec section 2.7); mission types are locked to
   // CLARITY/COMPLETION at the service layer.
   optimizationTarget OptimizationTarget @default(REACH)
   targetAudience     String?
@@ -371,6 +375,10 @@ model PlatformAccount {
   accessTokenEncrypted  String?
   refreshTokenEncrypted String?
   tokenExpiresAt        DateTime?
+  // Platform-side id (YouTube channel id, X user id, LinkedIn member id).
+  externalId            String?
+  scope                 String?
+  lastError             String?
   metadata              Json?
   createdAt             DateTime           @default(now())
   updatedAt             DateTime           @updatedAt
@@ -422,6 +430,8 @@ model GeneratedContent {
   riskScore          Int?
   guardrailResult    Json?
   scheduledFor       DateTime?
+  // Reason the last publish attempt failed (shown next to the retry control).
+  lastError          String?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
@@ -450,6 +460,10 @@ model VideoAsset {
   provider           String?
   providerJobId      String?
   error              String?
+  durationSec        Float?
+  costUsd            Float?
+  // Providers used, per-stage costs, and render warnings.
+  metadata           Json?
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
 
@@ -477,7 +491,7 @@ model Approval {
 
 model PublishedPost {
   id                 String              @id @default(cuid())
-  // One live post per content item — prevents double-publishing at the DB.
+  // One live post per content item - prevents double-publishing at the DB.
   generatedContentId String              @unique
   platform           Platform
   platformPostId     String
@@ -531,7 +545,7 @@ model LearningInsight {
   @@index([personaId, createdAt])
 }
 
-// Observability (§24) + cost tracking (§25)
+// Observability (section 24) + cost tracking (section 25)
 model JobLog {
   id         String   @id @default(cuid())
   jobName    String
@@ -544,8 +558,11 @@ model JobLog {
   durationMs Int?
   costUsd    Float?
   error      String?
+  // Cost breakdown by category (llm, voice, avatar, render) and job details.
+  metadata   Json?
   createdAt  DateTime @default(now())
 
   @@index([jobName, createdAt])
+  @@index([contentId])
   @@index([status, createdAt])
 }

@@ -9,10 +9,17 @@ export function publishingRoutes(ctx: AppContext) {
     const publishing = new PublishingService(ctx);
     const analytics = new AnalyticsService(ctx);
 
+    // Publish (or retry a FAILED publish). `manual: true` skips the platform
+    // API and writes a manual-export bundle instead - the way out when a
+    // platform keeps rejecting an approved item.
     app.post('/publish/:contentId', async (request) => {
       const { contentId } = request.params as { contentId: string };
-      return publishing.publish(contentId);
+      const body = z.object({ manual: z.boolean().default(false) }).parse(request.body ?? {});
+      return publishing.publish(contentId, { forceManual: body.manual });
     });
+
+    // Pull platform metrics now instead of waiting for the 6-hourly job.
+    app.post('/analytics/ingest', async () => analytics.ingestAll());
 
     app.get('/published', async () =>
       ctx.prisma.publishedPost.findMany({
@@ -41,7 +48,7 @@ export function publishingRoutes(ctx: AppContext) {
       });
     });
 
-    // Manual metric entry fallback (§21 Phase 6).
+    // Manual metric entry fallback (section 21 Phase 6).
     app.post('/published/:id/metrics', async (request, reply) => {
       const { id } = request.params as { id: string };
       const body = z
@@ -60,7 +67,7 @@ export function publishingRoutes(ctx: AppContext) {
       return reply.code(201).send(snapshot);
     });
 
-    // Learning loop trigger (§12).
+    // Learning loop trigger (section 12).
     app.post('/analytics/insights/:campaignId', async (request) => {
       const { campaignId } = request.params as { campaignId: string };
       return analytics.generateInsights(campaignId);

@@ -1,6 +1,6 @@
 /**
- * Seeds the starter templates from product-plan §13 (Professor Steve),
- * §14 (GuidedGenius campaign) and §20 (ethics config). Idempotent —
+ * Seeds the starter templates from product-plan section 13 (Professor Steve),
+ * section 14 (GuidedGenius campaign) and section 20 (ethics config). Idempotent -
  * re-running updates in place.
  */
 import { existsSync } from 'node:fs';
@@ -105,8 +105,8 @@ export async function seed(): Promise<{ owner: User; steve: Persona; campaign: C
   }
 
   for (const account of [
-    { platform: 'YOUTUBE', handle: '@professorsteve' },
-    { platform: 'X', handle: '@profsteve' },
+    { platform: 'YOUTUBE', handle: 'professorsteve' },
+    { platform: 'X', handle: 'profsteve' },
     { platform: 'MANUAL_EXPORT', handle: 'manual' },
   ] as const) {
     await prisma.platformAccount.upsert({

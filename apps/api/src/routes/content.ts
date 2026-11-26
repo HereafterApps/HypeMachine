@@ -2,15 +2,18 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { CONTENT_STATUSES, CONTENT_TYPES, PLATFORMS } from '@hype/core';
 import type { AppContext } from '../context.js';
+import { conflict } from '../lib/errors.js';
 import { GenerationService } from '../services/generation-service.js';
 import { ApprovalService } from '../services/approval-service.js';
+import { VideoService } from '../services/video-service.js';
 
 export function contentRoutes(ctx: AppContext) {
   return async function routes(app: FastifyInstance) {
     const generation = new GenerationService(ctx);
     const approvals = new ApprovalService(ctx);
+    const video = new VideoService(ctx);
 
-    // --- Generation routes (§17) ---
+    // --- Generation routes (section 17) ---
     app.post('/generation/run/:campaignId', async (request, reply) => {
       const { campaignId } = request.params as { campaignId: string };
       const body = z
@@ -27,7 +30,7 @@ export function contentRoutes(ctx: AppContext) {
       return reply.code(201).send(result);
     });
 
-    // "Generate Now" across every active schedule of a campaign (§26 step 6).
+    // "Generate Now" across every active schedule of a campaign (section 26 step 6).
     app.post('/generation/run', async (request, reply) => {
       const body = z.object({ campaignId: z.string().min(1) }).parse(request.body);
       const schedules = await ctx.prisma.contentSchedule.findMany({
@@ -61,7 +64,7 @@ export function contentRoutes(ctx: AppContext) {
       return reply.code(201).send(errors.length ? { results, failures: errors } : results);
     });
 
-    // --- Content queue (§6.8) ---
+    // --- Content queue (section 6.8) ---
     app.get('/content', async (request) => {
       const query = z
         .object({
@@ -70,10 +73,26 @@ export function contentRoutes(ctx: AppContext) {
           platform: z.enum(PLATFORMS).optional(),
           contentType: z.enum(CONTENT_TYPES).optional(),
           status: z.enum(CONTENT_STATUSES).optional(),
+          riskLevel: z.enum(['LOW', 'MEDIUM', 'HIGH']).optional(),
+          scheduledFrom: z.coerce.date().optional(),
+          scheduledTo: z.coerce.date().optional(),
           take: z.coerce.number().int().min(1).max(200).default(50),
         })
         .parse(request.query);
-      const { take, ...where } = query;
+      const { take, riskLevel, scheduledFrom, scheduledTo, ...filters } = query;
+      // Same thresholds as riskLevelFromScore in @hype/core.
+      const riskRange = {
+        LOW: { lt: 30 },
+        MEDIUM: { gte: 30, lt: 60 },
+        HIGH: { gte: 60 },
+      } as const;
+      const where = {
+        ...filters,
+        ...(riskLevel ? { riskScore: riskRange[riskLevel] } : {}),
+        ...(scheduledFrom || scheduledTo
+          ? { scheduledFor: { ...(scheduledFrom ? { gte: scheduledFrom } : {}), ...(scheduledTo ? { lte: scheduledTo } : {}) } }
+          : {}),
+      };
       return ctx.prisma.generatedContent.findMany({
         where,
         include: {
@@ -102,7 +121,7 @@ export function contentRoutes(ctx: AppContext) {
     });
 
     // Content edits route through the approval workflow so guardrails re-run
-    // and the pending approval resets — no back door around the §2 checks.
+    // and the pending approval resets - no back door around the section 2 checks.
     app.patch('/content/:id', async (request) => {
       const { id } = request.params as { id: string };
       const body = z
@@ -121,8 +140,41 @@ export function contentRoutes(ctx: AppContext) {
       return approvals.edit(id, body);
     });
 
+    // (Re)render the final video for a short-video draft.
+    app.post('/content/:id/video/render', async (request) => {
+      const { id } = request.params as { id: string };
+      const content = await ctx.prisma.generatedContent.findUniqueOrThrow({ where: { id } });
+      if (content.contentType !== 'SHORT_VIDEO') {
+        throw conflict('Only SHORT_VIDEO content has a video to render.');
+      }
+      if (!['DRAFT_GENERATED', 'PENDING_APPROVAL', 'NEEDS_EDIT'].includes(content.status)) {
+        throw conflict(`Content is ${content.status}; its video can no longer be re-rendered.`);
+      }
+      const queued = await video.queueRender(id);
+      if (!queued) {
+        throw conflict(
+          'No video renderer is available. Install ffmpeg (or set FFMPEG_PATH) and restart the API.',
+        );
+      }
+      return { queued: true };
+    });
+
+    // Set or clear the publish time (approved items re-schedule; drafts keep
+    // their review status).
+    app.post('/content/:id/schedule', async (request) => {
+      const { id } = request.params as { id: string };
+      const body = z.object({ scheduledFor: z.coerce.date().nullable() }).parse(request.body);
+      return approvals.schedule(id, body.scheduledFor);
+    });
+
     app.delete('/content/:id', async (request) => {
       const { id } = request.params as { id: string };
+      const content = await ctx.prisma.generatedContent.findUniqueOrThrow({ where: { id } });
+      if (['PUBLISHED', 'PUBLISHING'].includes(content.status)) {
+        throw conflict(
+          `Content is ${content.status}; it is the record of a live post and cannot be archived.`,
+        );
+      }
       return ctx.prisma.generatedContent.update({
         where: { id },
         data: { status: 'ARCHIVED' },

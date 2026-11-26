@@ -13,8 +13,11 @@ async function main() {
     .health()
     .then((h) => `pipeline=${h.provider}`)
     .catch(() => 'pipeline=UNREACHABLE (start with `pnpm dev:pipeline`)');
+  const videoStatus = (await ctx.video.isAvailable().catch(() => false))
+    ? 'video=ready'
+    : 'video=UNAVAILABLE (install ffmpeg to render videos)';
   app.log.info(
-    `Hype Machine API on :${ctx.env.API_PORT} (${pipelineStatus}, storage=${ctx.storage.driver})`,
+    `Hype Machine API on :${ctx.env.API_PORT} (${pipelineStatus}, ${videoStatus}, queue=${jobs.driver.kind}, storage=${ctx.storage.driver})`,
   );
 
   const shutdown = async () => {

@@ -2,8 +2,11 @@ import type { GuardrailResult } from '@hype/core';
 import type { Campaign, ContentType, GeneratedContent, Platform } from '@hype/db';
 import type { AppContext } from '../context.js';
 import type { PipelineUsage } from '../lib/pipeline-client.js';
+import { conflict } from '../lib/errors.js';
 import { MemoryService } from './memory-service.js';
-import { withJobLog } from './job-log.js';
+import { withJobLog, type JobLogMeta } from './job-log.js';
+import { notifyApprovalRequested } from './approval-notify.js';
+import { VideoService } from './video-service.js';
 import { buildPolicyFromCampaign, contentPlugType } from './guardrail-policy.js';
 
 export interface GenerateRequest {
@@ -16,8 +19,8 @@ export interface GenerateRequest {
   replyingTo?: string;
   /**
    * DEBUNK campaigns: the specific claim to debunk, chosen by a human.
-   * Required for every DEBUNK generation — topic selection is human-per-item
-   * until build-spec §7.1 is resolved.
+   * Required for every DEBUNK generation - topic selection is human-per-item
+   * until build-spec section 7.1 is resolved.
    */
   claimToDebunk?: string;
 }
@@ -38,23 +41,31 @@ const PLUG_TARGETS: Record<string, number | null> = {
  */
 export class GenerationService {
   private readonly memory: MemoryService;
+  private readonly video: VideoService;
 
   constructor(private readonly ctx: AppContext) {
     this.memory = new MemoryService(ctx);
+    this.video = new VideoService(ctx);
   }
 
   async generate(request: GenerateRequest): Promise<{
     content: GeneratedContent;
     guardrails: GuardrailResult;
   }> {
-    return withJobLog(
-      this.ctx,
-      { jobName: 'GenerateContentJob', campaignId: request.campaignId, provider: 'pipeline' },
-      async () => {
-        const result = await this.generateInner(request);
-        return { ...result, costUsd: result.usage.costUsd };
-      },
-    );
+    const meta: JobLogMeta = {
+      jobName: 'GenerateContentJob',
+      campaignId: request.campaignId,
+      provider: 'pipeline',
+      // Enough to re-run the job from the jobs page.
+      metadata: { platform: request.platform, contentType: request.contentType },
+    };
+    return withJobLog(this.ctx, meta, async () => {
+      const result = await this.generateInner(request);
+      meta.contentId = result.content.id;
+      meta.personaId = result.content.personaId;
+      meta.metadata = { ...meta.metadata, costs: { llmUsd: result.usage.costUsd } };
+      return { ...result, costUsd: result.usage.costUsd };
+    });
   }
 
   private async generateInner(request: GenerateRequest): Promise<{
@@ -63,7 +74,7 @@ export class GenerationService {
     usage: PipelineUsage;
   }> {
     if (request.contentType === 'IMAGE_CAROUSEL') {
-      throw new Error('IMAGE_CAROUSEL generation is not implemented yet.');
+      throw conflict('IMAGE_CAROUSEL generation is not available: no image provider is configured.');
     }
     const campaign = await this.ctx.prisma.campaign.findUniqueOrThrow({
       where: { id: request.campaignId },
@@ -77,7 +88,7 @@ export class GenerationService {
     }
     if (campaign.campaignType === 'DEBUNK' && !request.claimToDebunk) {
       throw new Error(
-        'DEBUNK generation requires claimToDebunk: a human picks every debunk topic (build-spec §7.1 open decision — conservative default).',
+        'DEBUNK generation requires claimToDebunk: a human picks every debunk topic (build-spec section 7.1 open decision - conservative default).',
       );
     }
     await this.assertNoCrossPersonaCoordination(campaign);
@@ -99,10 +110,13 @@ export class GenerationService {
       orderBy: { createdAt: 'desc' },
       take: 5,
     });
-    const memories = await this.memory.search(
-      campaign.personaId,
-      `${campaign.productName ?? ''} ${campaign.objective}`,
-    );
+    // A persona with memory switched off generates from its profile alone.
+    const memories = campaign.persona.memoryEnabled
+      ? await this.memory.search(
+          campaign.personaId,
+          `${campaign.productName ?? ''} ${campaign.objective}`,
+        )
+      : [];
 
     const extras = [
       request.extraInstructions,
@@ -186,9 +200,14 @@ export class GenerationService {
       },
     });
 
+    await this.ctx.prisma.approval.create({
+      data: { generatedContentId: content.id, status: 'PENDING', requestedVia: 'system' },
+    });
+
+    let renderQueued = false;
     if (request.contentType === 'SHORT_VIDEO') {
-      // Phase-4 slot: storyboard captured now, real avatar/voice/render
-      // providers attach later.
+      // The storyboard is captured now; the video job (voice, avatar, b-roll,
+      // render) turns it into the final MP4 the reviewer approves.
       await this.ctx.prisma.videoAsset.create({
         data: {
           generatedContentId: content.id,
@@ -197,38 +216,20 @@ export class GenerationService {
           storyboardJson: generated.metadata as object,
         },
       });
+      renderQueued = await this.video.queueRender(content.id);
     }
 
-    await this.ctx.prisma.approval.create({
-      data: { generatedContentId: content.id, status: 'PENDING', requestedVia: 'system' },
-    });
-
-    const dashboardUrl = `${this.ctx.env.DASHBOARD_BASE_URL}/approvals/${content.id}`;
-    await this.ctx.notifier.notify({
-      kind: 'APPROVAL_REQUESTED',
-      title: `New ${request.contentType} for ${campaign.persona.name} / ${campaign.name}`,
-      body: fields.hook ?? fields.bodyText?.slice(0, 200) ?? 'Content ready for review.',
-      dashboardUrl,
-      approval: {
-        contentId: content.id,
-        personaName: campaign.persona.name,
-        campaignName: campaign.name,
-        contentType: request.contentType,
-        platform: request.platform,
-        hook: fields.hook ?? '',
-        riskLevel: guardrails.riskLevel,
-        scheduledFor: request.scheduledFor ?? null,
-        dashboardUrl,
-      },
-    });
+    // A queued video announces itself when the render finishes, so the
+    // reviewer is pinged once, with the final cut.
+    if (!renderQueued) await notifyApprovalRequested(this.ctx, content.id);
 
     return { content, guardrails, usage };
   }
 
   /**
-   * Sockpuppet-coordination guardrail (build-spec §2.4): block generation
+   * Sockpuppet-coordination guardrail (build-spec section 2.4): block generation
    * when a DIFFERENT persona is simultaneously running an active campaign on
-   * the same subject — many personas pushing one message simulates organic
+   * the same subject - many personas pushing one message simulates organic
    * consensus, which disclosure per-account does not cure.
    */
   private async assertNoCrossPersonaCoordination(campaign: Campaign) {
@@ -247,10 +248,10 @@ export class GenerationService {
     );
     if (conflicts.length > 0) {
       throw new Error(
-        `Coordination guardrail (§2.4): persona(s) ${conflicts
+        `Coordination guardrail (section 2.4): persona(s) ${conflicts
           .map((c) => `"${c.persona.name}"`)
           .join(', ')} already run an ACTIVE campaign on subject "${subject}". ` +
-          `Multiple personas must not push the same message simultaneously — pause one campaign first.`,
+          `Multiple personas must not push the same message simultaneously - pause one campaign first.`,
       );
     }
   }
@@ -261,7 +262,7 @@ export class GenerationService {
       campaign.plugFrequency === 'CUSTOM_PERCENTAGE'
         ? (campaign.plugPercentage ?? 50)
         : PLUG_TARGETS[campaign.plugFrequency];
-    if (target == null) return undefined; // WHEN_NATURAL — model decides
+    if (target == null) return undefined; // WHEN_NATURAL - model decides
     if (recent.length === 0) return true;
     const plugged = recent.filter((c) => contentPlugType(c) !== 'NONE').length;
     return (plugged / recent.length) * 100 < target;

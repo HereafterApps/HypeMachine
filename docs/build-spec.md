@@ -5,14 +5,25 @@
 > disagree (campaign types, political policy, learning-loop constraints,
 > stack recommendation), this document wins.
 >
-> **Implementation status:** M1, M2, and M4 are built and tested (plus the
-> control panel and Discord notifications from M3). M3's real YouTube/X
-> auto-publish adapters are still slots — everything currently publishes via
-> MANUAL_EXPORT. §7.3 stack is resolved: hybrid (TS control plane + Python
-> pipeline + React/Vite web). §7.1 uses the conservative default: a human
-> picks every debunk claim; options (b)/(c) remain open. Entity names in the
-> code follow product-plan §5 (GeneratedContent/Approval/PublishedPost/
-> AnalyticsSnapshot ≈ ContentItem/ApprovalItem/Publication/Metric in §4.3).
+> **Implementation status (26 Nov 2026):** M1 to M4 are built and tested.
+> - M3: YouTube Shorts and X publish through their APIs once an account is
+>   connected (OAuth); Discord approval notifications work. Live calls are
+>   covered by tests against a fake of each API, not yet by a real account.
+> - M4: metrics are pulled from YouTube and X; manual entry elsewhere.
+> - M5 (partial): LinkedIn text posts publish through the API. Instagram,
+>   TikTok, Facebook, Threads and WhatsApp stay on MANUAL_EXPORT by design
+>   (section 3). WhatsApp opted-in broadcast is not built.
+> - Video: short videos render to a finished MP4 before approval (ffmpeg
+>   locally; ElevenLabs voice and HeyGen avatar when keys are set).
+> - Section 7.3 stack is resolved: hybrid (TS control plane + Python pipeline
+>   + React/Vite web). Section 7.1 uses the conservative default: a human
+>   picks every debunk claim; options (b)/(c) remain open. Section 7.2
+>   (even-handedness audit) is not built.
+> - Entity names in the code follow product-plan section 5
+>   (GeneratedContent/Approval/PublishedPost/AnalyticsSnapshot are
+>   ContentItem/ApprovalItem/Publication/Metric in section 4.3).
+> - Not built: image-carousel generation, multi-user accounts, billing,
+>   hosting.
 
 ---
 

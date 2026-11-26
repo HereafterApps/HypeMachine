@@ -1,11 +1,23 @@
+import { contentTypeForKey } from '@hype/storage';
+import { PublishError, type MediaFile, type PublishInput } from '@hype/publishing';
 import type { AppContext } from '../context.js';
+import { AccountService } from './account-service.js';
 import { withJobLog } from './job-log.js';
 
-/** Publishes approved content via the provider registry (product-plan §7.6). */
-export class PublishingService {
-  constructor(private readonly ctx: AppContext) {}
+export interface PublishOptions {
+  /** Skip the platform API and write a manual-export bundle instead. */
+  forceManual?: boolean;
+}
 
-  async publish(contentId: string) {
+/** Publishes approved content via the provider registry (product-plan section 7.6). */
+export class PublishingService {
+  private readonly accounts: AccountService;
+
+  constructor(private readonly ctx: AppContext) {
+    this.accounts = new AccountService(ctx);
+  }
+
+  async publish(contentId: string, options: PublishOptions = {}) {
     return withJobLog(
       this.ctx,
       { jobName: 'PublishApprovedContentJob', contentId },
@@ -15,7 +27,7 @@ export class PublishingService {
           include: { persona: true, campaign: true, videoAsset: true },
         });
         // Atomic claim: concurrent publish attempts (route vs scheduler, or
-        // BullMQ retries) cannot double-post. FAILED is claimable so a
+        // queue retries) cannot double-post. FAILED is claimable so a
         // transient provider error can be retried.
         const claimed = await this.ctx.prisma.generatedContent.updateMany({
           where: { id: contentId, status: { in: ['APPROVED', 'SCHEDULED', 'FAILED'] } },
@@ -27,11 +39,13 @@ export class PublishingService {
           );
         }
 
-        const account = await this.ctx.prisma.platformAccount.findFirst({
-          where: { personaId: content.personaId, platform: content.platform },
-        });
+        const account = await this.accounts.findForPublishing(content.personaId, content.platform);
+        // A refresh failure marks the account EXPIRED and yields null, which
+        // routes this publish to manual export instead of failing it.
+        const accessToken =
+          account && !options.forceManual ? await this.accounts.getAccessToken(account) : null;
 
-        const input = {
+        const input: PublishInput = {
           contentId: content.id,
           personaSlug: content.persona.slug,
           campaignSlug: content.campaign.slug,
@@ -45,29 +59,42 @@ export class PublishingService {
           cta: content.cta,
           videoUrl: content.videoAsset?.finalVideoUrl ?? null,
           thumbnailUrl: content.videoAsset?.thumbnailUrl ?? null,
+          video: await this.loadMedia(content.videoAsset?.finalVideoUrl, 'video'),
+          thumbnail: await this.loadMedia(content.videoAsset?.thumbnailUrl, 'thumbnail'),
+          subtitles: await this.loadMedia(content.videoAsset?.subtitlesUrl, 'subtitles'),
+          disclosureText: content.persona.disclosureText,
           accountHandle: account?.handle ?? null,
-          accessToken:
-            account?.authStatus === 'CONNECTED' && account.accessTokenEncrypted
-              ? this.ctx.crypto.decrypt(account.accessTokenEncrypted)
-              : null,
+          accountExternalId: account?.externalId ?? null,
+          accessToken,
+          platformOptions: { privacyStatus: this.ctx.env.YOUTUBE_PRIVACY_STATUS },
         };
 
-        const provider = this.ctx.publishing.resolve(content.platform, input);
+        const provider = options.forceManual
+          ? this.ctx.publishing.manualExport
+          : this.ctx.publishing.resolve(content.platform, input);
 
         let result;
         try {
           result = await provider.publish(input);
         } catch (error) {
-          // Provider failure: the post is NOT live — FAILED is accurate and
+          const message = error instanceof Error ? error.message : String(error);
+          // Provider failure: the post is NOT live - FAILED is accurate and
           // retryable (via the claim above).
           await this.ctx.prisma.generatedContent.update({
             where: { id: content.id },
-            data: { status: 'FAILED' },
+            data: { status: 'FAILED', lastError: message.slice(0, 2000) },
           });
+          if (account && error instanceof PublishError && error.authExpired) {
+            await this.accounts.markExpired(
+              account.id,
+              `${content.platform} rejected the access token. Reconnect the account.`,
+            );
+          }
           await this.ctx.notifier.notify({
             kind: 'PUBLISH_FAILED',
             title: `Publish failed: ${content.persona.name} / ${content.campaign.name}`,
-            body: error instanceof Error ? error.message : String(error),
+            body: message,
+            dashboardUrl: `${this.ctx.env.DASHBOARD_BASE_URL}/content?status=FAILED`,
           });
           throw error;
         }
@@ -88,7 +115,7 @@ export class PublishingService {
         });
         await this.ctx.prisma.generatedContent.update({
           where: { id: content.id },
-          data: { status: 'PUBLISHED' },
+          data: { status: 'PUBLISHED', lastError: null },
         });
         await this.ctx.notifier.notify({
           kind: 'PUBLISH_SUCCEEDED',
@@ -101,5 +128,21 @@ export class PublishingService {
         return { published, provider: provider.platform };
       },
     );
+  }
+
+  /** Reads a stored media file. Only URLs inside our own storage are read. */
+  private async loadMedia(
+    url: string | null | undefined,
+    name: string,
+  ): Promise<MediaFile | null> {
+    if (!url) return null;
+    const key = this.ctx.storage.keyFromUrl(url);
+    if (!key || !(await this.ctx.storage.exists(key))) return null;
+    const extension = key.includes('.') ? key.slice(key.lastIndexOf('.')) : '';
+    return {
+      data: await this.ctx.storage.get(key),
+      contentType: contentTypeForKey(key),
+      filename: `${name}${extension}`,
+    };
   }
 }

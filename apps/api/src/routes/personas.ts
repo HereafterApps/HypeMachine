@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ASSET_TYPES, MEMORY_TYPES, PERSONA_TYPES, slugify } from '@hype/core';
+import { ASSET_TYPES, CAMERA_STYLES, MEMORY_TYPES, PERSONA_TYPES, slugify } from '@hype/core';
 import type { AppContext } from '../context.js';
 import { MemoryService } from '../services/memory-service.js';
 
@@ -16,6 +16,10 @@ const PersonaBody = z.object({
   disclosureText: z.string().min(1).default('Virtual AI-driven character.'),
   defaultLanguage: z.string().default('en'),
   memoryEnabled: z.boolean().default(true),
+  // Video pipeline defaults: provider voice / avatar ids and framing.
+  voiceId: z.string().nullable().optional(),
+  avatarId: z.string().nullable().optional(),
+  cameraStyle: z.enum(CAMERA_STYLES).nullable().optional(),
 });
 
 const PersonaPatch = PersonaBody.partial().extend({
@@ -31,6 +35,11 @@ export function personaRoutes(ctx: AppContext) {
         include: {
           campaigns: { select: { id: true, name: true, status: true } },
           platformAccounts: { select: { platform: true, handle: true, authStatus: true } },
+          assets: {
+            where: { type: { in: ['FACE_REFERENCE', 'AVATAR_LOOK'] } },
+            select: { id: true, type: true, url: true, isDefault: true },
+          },
+          _count: { select: { generatedContent: true, memories: true } },
         },
         orderBy: { createdAt: 'asc' },
       }),
@@ -51,8 +60,12 @@ export function personaRoutes(ctx: AppContext) {
         where: { id },
         include: {
           campaigns: true,
-          platformAccounts: true,
-          assets: true,
+          // Token material never leaves the server: accounts are listed
+          // through GET /personas/:id/accounts, which strips it.
+          platformAccounts: {
+            select: { id: true, platform: true, handle: true, authStatus: true, lastError: true },
+          },
+          assets: { orderBy: { createdAt: 'desc' } },
           memories: { orderBy: { updatedAt: 'desc' }, take: 50 },
         },
       });
@@ -81,10 +94,59 @@ export function personaRoutes(ctx: AppContext) {
           metadata: z.record(z.string(), z.unknown()).optional(),
         })
         .parse(request.body);
+      // One default per asset type: the video pipeline picks the default
+      // face / background / music.
+      if (body.isDefault) {
+        await ctx.prisma.personaAsset.updateMany({
+          where: { personaId: id, type: body.type },
+          data: { isDefault: false },
+        });
+      }
       const asset = await ctx.prisma.personaAsset.create({
         data: { personaId: id, ...body, metadata: body.metadata as object | undefined },
       });
       return reply.code(201).send(asset);
+    });
+
+    app.get('/personas/:id/assets', async (request) => {
+      const { id } = request.params as { id: string };
+      return ctx.prisma.personaAsset.findMany({
+        where: { personaId: id },
+        orderBy: { createdAt: 'desc' },
+      });
+    });
+
+    app.patch('/personas/:id/assets/:assetId', async (request) => {
+      const { id, assetId } = request.params as { id: string; assetId: string };
+      const body = z
+        .object({ name: z.string().min(1).optional(), isDefault: z.boolean().optional() })
+        .parse(request.body);
+      const asset = await ctx.prisma.personaAsset.findFirstOrThrow({
+        where: { id: assetId, personaId: id },
+      });
+      if (body.isDefault) {
+        await ctx.prisma.personaAsset.updateMany({
+          where: { personaId: id, type: asset.type, id: { not: assetId } },
+          data: { isDefault: false },
+        });
+      }
+      return ctx.prisma.personaAsset.update({ where: { id: assetId }, data: body });
+    });
+
+    app.delete('/personas/:id/assets/:assetId', async (request) => {
+      const { id, assetId } = request.params as { id: string; assetId: string };
+      const removed = await ctx.prisma.personaAsset.deleteMany({
+        where: { id: assetId, personaId: id },
+      });
+      return { deleted: removed.count > 0 };
+    });
+
+    app.delete('/personas/:id/memory/:memoryId', async (request) => {
+      const { id, memoryId } = request.params as { id: string; memoryId: string };
+      const removed = await ctx.prisma.personaMemory.deleteMany({
+        where: { id: memoryId, personaId: id },
+      });
+      return { deleted: removed.count > 0 };
     });
 
     app.get('/personas/:id/memory', async (request) => {

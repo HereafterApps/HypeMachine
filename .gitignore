@@ -7,6 +7,6 @@ __pycache__/
 .env.local
 *.tsbuildinfo
 .dev-infra/
-storage/
+/storage/
 coverage/
 .DS_Store

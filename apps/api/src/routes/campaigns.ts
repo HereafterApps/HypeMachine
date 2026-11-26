@@ -17,6 +17,7 @@ import {
   type OptimizationTarget,
 } from '@hype/core';
 import type { AppContext } from '../context.js';
+import { HttpError } from '../lib/errors.js';
 
 const CampaignBody = z.object({
   personaId: z.string().min(1),
@@ -57,7 +58,7 @@ const GuardrailBody = z.object({
 });
 
 /**
- * Learning-loop constraint (build-spec §2.7): mission campaign types must
+ * Learning-loop constraint (build-spec section 2.7): mission campaign types must
  * not optimize for raw engagement/reach. Returns the resolved target or
  * throws with a 4xx-worthy message.
  */
@@ -68,7 +69,7 @@ function resolveOptimizationTarget(
   if (isMissionCampaignType(campaignType)) {
     if (requested && !(MISSION_OPTIMIZATION_TARGETS as readonly string[]).includes(requested)) {
       throw new Error(
-        `${campaignType} campaigns cannot optimize for ${requested} (§2.7): allowed targets are ${MISSION_OPTIMIZATION_TARGETS.join(', ')}.`,
+        `${campaignType} campaigns cannot optimize for ${requested} (section 2.7): allowed targets are ${MISSION_OPTIMIZATION_TARGETS.join(', ')}.`,
       );
     }
     return requested ?? 'CLARITY';
@@ -77,7 +78,7 @@ function resolveOptimizationTarget(
 }
 
 export function campaignRoutes(ctx: AppContext) {
-  /** §2.4: a different persona may not run an ACTIVE campaign on the same subject. */
+  /** section 2.4: a different persona may not run an ACTIVE campaign on the same subject. */
   async function findSubjectConflict(
     personaId: string,
     subject: string,
@@ -106,6 +107,10 @@ export function campaignRoutes(ctx: AppContext) {
           persona: { select: { name: true, slug: true } },
           schedules: true,
           _count: { select: { generatedContent: true } },
+          generatedContent: {
+            where: { status: { in: ['PENDING_APPROVAL', 'NEEDS_EDIT'] } },
+            select: { id: true },
+          },
         },
         orderBy: { createdAt: 'asc' },
       });
@@ -120,13 +125,13 @@ export function campaignRoutes(ctx: AppContext) {
         campaign.optimizationTarget,
       );
 
-      // Coordination guardrail (§2.4): a different persona may not run an
+      // Coordination guardrail (section 2.4): a different persona may not run an
       // ACTIVE campaign on the same subject at the same time.
       const subject = (campaign.subject ?? campaign.productName ?? '').trim().toLowerCase();
       const conflict = await findSubjectConflict(campaign.personaId, subject);
       if (conflict) {
         return reply.code(409).send({
-          error: `Coordination guardrail (§2.4): persona "${conflict.persona.name}" already runs an ACTIVE campaign on subject "${subject}". Multiple personas must not push the same message simultaneously.`,
+          error: `Coordination guardrail (section 2.4): persona "${conflict.persona.name}" already runs an ACTIVE campaign on subject "${subject}". Multiple personas must not push the same message simultaneously.`,
         });
       }
 
@@ -162,11 +167,32 @@ export function campaignRoutes(ctx: AppContext) {
       const { guardrails, ...rest } = (request.body ?? {}) as Record<string, unknown> & {
         guardrails?: z.infer<typeof GuardrailBody>;
       };
+      // Optional fields accept null (or an empty string) to clear them.
+      const clearableText = z
+        .string()
+        .nullable()
+        .optional()
+        .transform((value) => (value === '' ? null : value));
+      // z.coerce.date() would turn null into 1970, so null is matched first.
+      const clearableDate = z.union([z.null(), z.coerce.date()]).optional();
       const body = CampaignBody.partial()
-        .extend({ status: z.enum(['ACTIVE', 'PAUSED', 'ARCHIVED']).optional() })
+        .extend({
+          status: z.enum(['ACTIVE', 'PAUSED', 'ARCHIVED']).optional(),
+          subject: clearableText,
+          targetAudience: clearableText,
+          productName: clearableText,
+          productDescription: clearableText,
+          productUrl: clearableText,
+          mainMessage: clearableText,
+          productLine: clearableText,
+          primaryKpi: clearableText,
+          plugPercentage: z.number().int().min(0).max(100).nullable().optional(),
+          startDate: clearableDate,
+          endDate: clearableDate,
+        })
         .omit({ personaId: true })
         .parse(rest);
-      // §2.4 re-check on reactivation or subject/product change — pausing a
+      // section 2.4 re-check on reactivation or subject/product change - pausing a
       // conflicting campaign and reactivating it later must not slip through.
       if (body.status === 'ACTIVE' || body.subject !== undefined || body.productName !== undefined) {
         const existing = await ctx.prisma.campaign.findUniqueOrThrow({ where: { id } });
@@ -178,7 +204,7 @@ export function campaignRoutes(ctx: AppContext) {
           const conflict = await findSubjectConflict(existing.personaId, subject, id);
           if (conflict) {
             return reply.code(409).send({
-              error: `Coordination guardrail (§2.4): persona "${conflict.persona.name}" already runs an ACTIVE campaign on subject "${subject}".`,
+              error: `Coordination guardrail (section 2.4): persona "${conflict.persona.name}" already runs an ACTIVE campaign on subject "${subject}".`,
             });
           }
         }
@@ -188,7 +214,7 @@ export function campaignRoutes(ctx: AppContext) {
         const effectiveType = body.campaignType ?? existing.campaignType;
         if (isMissionCampaignType(effectiveType)) {
           // Coerce a carried-over engagement target to CLARITY; reject an
-          // explicitly requested one (§2.7).
+          // explicitly requested one (section 2.7).
           const carriedOver =
             (MISSION_OPTIMIZATION_TARGETS as readonly string[]).includes(
               existing.optimizationTarget,
@@ -246,11 +272,11 @@ export function campaignRoutes(ctx: AppContext) {
       const { id } = request.params as { id: string };
       const campaign = await ctx.prisma.campaign.findUniqueOrThrow({ where: { id } });
       if (campaign.campaignType === 'DEBUNK') {
-        // §7.1 open decision: until topic selection is settled, every debunk
-        // topic is human-picked per item — no automated generation cadence.
+        // section 7.1 open decision: until topic selection is settled, every debunk
+        // topic is human-picked per item - no automated generation cadence.
         return reply.code(409).send({
           error:
-            'DEBUNK campaigns cannot have automated schedules: a human picks every debunk topic (build-spec §7.1). Use POST /generation/run/:campaignId with claimToDebunk.',
+            'DEBUNK campaigns cannot have automated schedules: a human picks every debunk topic (build-spec section 7.1). Use POST /generation/run/:campaignId with claimToDebunk.',
         });
       }
       const body = z
@@ -287,6 +313,60 @@ export function campaignRoutes(ctx: AppContext) {
       return reply.code(201).send(schedule);
     });
 
+    app.patch('/campaigns/:id/schedules/:scheduleId', async (request) => {
+      const { id, scheduleId } = request.params as { id: string; scheduleId: string };
+      const body = z
+        .object({
+          isActive: z.boolean().optional(),
+          intervalMinutes: z.number().int().positive().optional(),
+          cronExpression: z.string().optional(),
+          timezone: z.string().optional(),
+          maxDailyCount: z.number().int().positive().nullable().optional(),
+          quietHoursStart: z.number().int().min(0).max(23).nullable().optional(),
+          quietHoursEnd: z.number().int().min(0).max(23).nullable().optional(),
+        })
+        .parse(request.body);
+      const existing = await ctx.prisma.contentSchedule.findFirstOrThrow({
+        where: { id: scheduleId, campaignId: id },
+      });
+      const cron = body.cronExpression ?? existing.cronExpression;
+      if (cron && (body.cronExpression || body.timezone)) {
+        try {
+          parser.parseExpression(cron, { tz: body.timezone ?? existing.timezone });
+        } catch (error) {
+          throw new HttpError(
+            400,
+            `Invalid cronExpression/timezone: ${error instanceof Error ? error.message : error}`,
+          );
+        }
+      }
+      return ctx.prisma.contentSchedule.update({
+        where: { id: scheduleId },
+        data: {
+          ...body,
+          // Resuming a paused schedule runs it on the next scheduler pass
+          // instead of replaying every run it missed.
+          ...(body.isActive === true && !existing.isActive ? { nextRunAt: new Date() } : {}),
+        },
+      });
+    });
+
+    app.delete('/campaigns/:id/schedules/:scheduleId', async (request) => {
+      const { id, scheduleId } = request.params as { id: string; scheduleId: string };
+      const removed = await ctx.prisma.contentSchedule.deleteMany({
+        where: { id: scheduleId, campaignId: id },
+      });
+      return { deleted: removed.count > 0 };
+    });
+
+    app.delete('/campaigns/:id/sources/:sourceId', async (request) => {
+      const { id, sourceId } = request.params as { id: string; sourceId: string };
+      const removed = await ctx.prisma.campaignSource.deleteMany({
+        where: { id: sourceId, campaignId: id },
+      });
+      return { deleted: removed.count > 0 };
+    });
+
     app.get('/campaigns/:id/analytics', async (request) => {
       const { id } = request.params as { id: string };
       const posts = await ctx.prisma.publishedPost.findMany({
@@ -295,6 +375,7 @@ export function campaignRoutes(ctx: AppContext) {
           snapshots: { orderBy: { capturedAt: 'desc' }, take: 1 },
           generatedContent: { select: { contentType: true, hook: true, title: true } },
         },
+        orderBy: { publishedAt: 'desc' },
       });
       const insights = await ctx.prisma.learningInsight.findMany({
         where: { campaignId: id },

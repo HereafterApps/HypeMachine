@@ -1,22 +1,35 @@
 /**
- * End-to-end demo scenario (product-plan §26) against live Postgres + Redis.
+ * End-to-end demo scenario (product-plan section 26) against live Postgres.
  *
- * Requires infra started via `pnpm dev:infra` and migrations applied.
- * Run with: pnpm test:integration
+ * Requires Postgres started via `pnpm dev:infra`. Run with:
+ * pnpm test:integration
+ *
+ * The suite uses its own database (the DATABASE_URL database name plus
+ * "_test"), created and migrated on first run, so it never touches
+ * development data: its scheduler ticks only see its own campaigns, and the
+ * fake platform tokens it stores can never reach a real API process.
+ *
+ * The queue driver comes from the environment (QUEUE_DRIVER); with "inline"
+ * no Redis is needed. Platform APIs (X, YouTube, their OAuth endpoints) are
+ * replaced by a fake fetch, so the real provider code paths run without
+ * network access or credentials.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import { PrismaClient } from '@hype/db';
 import { LocalStorageAdapter } from '@hype/storage';
 import { PublishingRegistry } from '@hype/publishing';
 import { createContext, type AppContext } from '../src/context.js';
 import { buildServer } from '../src/server.js';
 import { JobSystem } from '../src/jobs/queue.js';
+import { VideoService } from '../src/services/video-service.js';
 
 const API_TOKEN = 'test-token';
 const auth = { authorization: `Bearer ${API_TOKEN}` };
@@ -26,22 +39,28 @@ let app: FastifyInstance;
 let jobs: JobSystem;
 let storageDir: string;
 let pipelineProcess: ChildProcess;
+/** True when ffmpeg is installed, so short videos render for real. */
+let videoAvailable = false;
 
 const PIPELINE_PORT = 8301;
 const PIPELINE_URL = `http://127.0.0.1:${PIPELINE_PORT}`;
 const PIPELINE_TOKEN = 'e2e-pipeline-token';
 
 async function startPipeline(): Promise<void> {
-  pipelineProcess = spawn(
-    'uv',
-    ['run', 'uvicorn', 'hype_pipeline.main:app', '--host', '127.0.0.1', '--port', `${PIPELINE_PORT}`],
-    {
-      cwd: fileURLToPath(new URL('../../pipeline', import.meta.url)),
-      env: { ...process.env, LLM_PROVIDER: 'stub', PIPELINE_TOKEN },
-      stdio: 'ignore',
-    },
-  );
-  for (let i = 0; i < 100; i++) {
+  // The launcher resolves `uv` or `python -m uv` (pip installs on Windows are
+  // often not on PATH).
+  const launcher = (await import(
+    new URL('../../../scripts/pipeline.mjs', import.meta.url).href
+  )) as {
+    pipelineCommand(options: { port: string }): { binary: string; args: string[]; cwd: string };
+  };
+  const { binary, args, cwd } = launcher.pipelineCommand({ port: `${PIPELINE_PORT}` });
+  pipelineProcess = spawn(binary, args, {
+    cwd,
+    env: { ...process.env, LLM_PROVIDER: 'stub', PIPELINE_TOKEN },
+    stdio: 'ignore',
+  });
+  for (let i = 0; i < 150; i++) {
     try {
       const response = await fetch(`${PIPELINE_URL}/health`);
       if (response.ok) return;
@@ -53,8 +72,174 @@ async function startPipeline(): Promise<void> {
   throw new Error('Pipeline service failed to start for e2e tests.');
 }
 
+function stopPipeline(): void {
+  if (!pipelineProcess?.pid) return;
+  if (process.platform === 'win32') {
+    // uv starts uvicorn as a child; only a tree kill frees the port on Windows.
+    spawnSync('taskkill', ['/pid', String(pipelineProcess.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    pipelineProcess.kill('SIGTERM');
+  }
+}
+
+/**
+ * Points DATABASE_URL at a dedicated "<name>_test" database, creating and
+ * migrating it when needed. Must run before the context (and with it the
+ * Prisma client) is created.
+ */
+async function useTestDatabase(): Promise<void> {
+  const baseUrl = process.env.DATABASE_URL;
+  if (!baseUrl) throw new Error('DATABASE_URL is not set (copy .env.example to .env).');
+  const url = new URL(baseUrl);
+  const baseName = url.pathname.replace(/^\//, '');
+  if (baseName.endsWith('_test')) return; // already pointed at a test database
+  const testName = `${baseName}_test`;
+  if (!/^[A-Za-z0-9_]+$/.test(testName)) {
+    throw new Error(`Refusing to create a test database with an unusual name: ${testName}`);
+  }
+
+  const admin = new PrismaClient({ datasources: { db: { url: baseUrl } } });
+  try {
+    const existing = await admin.$queryRaw<{ datname: string }[]>`
+      SELECT datname FROM pg_database WHERE datname = ${testName}`;
+    if (existing.length === 0) {
+      // Identifier validated above; CREATE DATABASE cannot take a parameter.
+      await admin.$executeRawUnsafe(`CREATE DATABASE "${testName}"`);
+    }
+  } finally {
+    await admin.$disconnect();
+  }
+
+  url.pathname = `/${testName}`;
+  process.env.DATABASE_URL = url.href;
+  const migrate = spawnSync('pnpm', ['--filter', '@hype/db', 'exec', 'prisma', 'migrate', 'deploy'], {
+    cwd: fileURLToPath(new URL('../../..', import.meta.url)),
+    env: process.env,
+    encoding: 'utf8',
+    shell: process.platform === 'win32', // pnpm is a .cmd shim on Windows
+  });
+  if (migrate.status !== 0) {
+    throw new Error(`Migrating the test database failed:\n${migrate.stdout}\n${migrate.stderr}`);
+  }
+}
+
+/** A tiny valid solid-color PNG, used as an uploaded face reference. */
+function makePng(width: number, height: number, [r, g, b]: [number, number, number]): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (data: Buffer) => {
+    let c = 0xffffffff;
+    for (const byte of data) c = crcTable[(c ^ byte) & 0xff]! ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const checksum = Buffer.alloc(4);
+    checksum.writeUInt32BE(crc(body));
+    return Buffer.concat([length, body, checksum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8); // 8-bit RGB
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array(width).fill([r, g, b]).flat())]);
+  const pixels = Buffer.concat(Array(height).fill(row));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(pixels)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+// ---------- fake platform APIs ----------
+
+interface FakeCall {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string | null;
+}
+const platformCalls: FakeCall[] = [];
+const YOUTUBE_SESSION_URL =
+  'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=e2e-session-1';
+let tweetCounter = 1000;
+let tokenCounter = 0;
+
+const fakeFetch: typeof fetch = async (input, init) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const headers = Object.fromEntries(new Headers(init?.headers).entries());
+  // Keep text bodies (JSON, form-encoded) for assertions; drop binary uploads.
+  const body =
+    typeof init?.body === 'string'
+      ? init.body
+      : init?.body instanceof URLSearchParams
+        ? init.body.toString()
+        : null;
+  platformCalls.push({ url, method, headers, body });
+  const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =>
+    new Response(JSON.stringify(data), {
+      status,
+      headers: { 'content-type': 'application/json', ...extra },
+    });
+
+  if (url.startsWith('https://api.x.com/2/oauth2/token')) {
+    tokenCounter++;
+    return json({
+      access_token: `x-access-${tokenCounter}`,
+      refresh_token: `x-refresh-${tokenCounter}`,
+      expires_in: 7200,
+      scope: 'tweet.read tweet.write users.read offline.access',
+      token_type: 'bearer',
+    });
+  }
+  if (url.startsWith('https://api.x.com/2/users/me')) {
+    return json({ data: { id: '4242', username: 'e2e_steve', name: 'E2E Steve' } });
+  }
+  if (url === 'https://api.x.com/2/tweets' && method === 'POST') {
+    tweetCounter++;
+    return json({ data: { id: String(tweetCounter), text: 'posted' } }, 201);
+  }
+  if (url.startsWith('https://api.x.com/2/tweets/')) {
+    const id = url.slice('https://api.x.com/2/tweets/'.length).split('?')[0];
+    return json({
+      data: {
+        id,
+        public_metrics: {
+          impression_count: 1200, like_count: 30, reply_count: 4,
+          retweet_count: 5, quote_count: 1, bookmark_count: 2,
+        },
+      },
+    });
+  }
+  // Resumable upload: POST opens a session, PUT sends the bytes to it. The
+  // provider only accepts session URLs on googleapis.com.
+  if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos') && method === 'POST') {
+    return new Response('', { status: 200, headers: { location: YOUTUBE_SESSION_URL } });
+  }
+  if (url === YOUTUBE_SESSION_URL && method === 'PUT') {
+    return json({ id: 'yt-video-1', snippet: { title: 'uploaded' } });
+  }
+  if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/thumbnails/set')) {
+    return json({ items: [] });
+  }
+  if (url.startsWith('https://www.googleapis.com/youtube/v3/videos')) {
+    return json({
+      items: [{ id: 'yt-video-1', statistics: { viewCount: '900', likeCount: '40', commentCount: '3' } }],
+    });
+  }
+  return json({ error: `unexpected fake fetch: ${method} ${url}` }, 500);
+};
+
 let personaId: string;
 let campaignId: string;
+let videoContentId: string;
 
 async function api(
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
@@ -71,6 +256,12 @@ async function api(
 }
 
 beforeAll(async () => {
+  // Deterministic, free video settings: no TTS, no avatar provider.
+  process.env.VOICE_PROVIDER = 'silent';
+  process.env.AVATAR_PROVIDER = 'none';
+  process.env.VIDEO_FFMPEG_PRESET = 'ultrafast';
+
+  await useTestDatabase();
   await startPipeline();
   storageDir = mkdtempSync(join(tmpdir(), 'hype-e2e-'));
   const storage = new LocalStorageAdapter(storageDir);
@@ -81,34 +272,63 @@ beforeAll(async () => {
       STORAGE_DRIVER: 'local',
       PIPELINE_URL,
       PIPELINE_TOKEN,
+      X_CLIENT_ID: 'x-client-id',
+      X_CLIENT_SECRET: 'x-client-secret',
+      YOUTUBE_CLIENT_ID: undefined,
+      YOUTUBE_CLIENT_SECRET: undefined,
     },
     storage,
-    publishing: new PublishingRegistry(storage),
+    publishing: new PublishingRegistry(storage, { fetchImpl: fakeFetch }),
+    fetchImpl: fakeFetch,
   });
   app = await buildServer(ctx);
   jobs = new JobSystem(ctx);
+  videoAvailable = await ctx.video.isAvailable();
 
   // Clean slate for repeatable runs.
-  await ctx.prisma.jobLog.deleteMany();
-  await ctx.prisma.persona.deleteMany({ where: { slug: { startsWith: 'e2e-' } } });
+  await removeE2eData();
   await ctx.prisma.user.upsert({
     where: { email: 'owner@hype.local' },
     update: {},
     create: { name: 'Owner', email: 'owner@hype.local', role: 'OWNER' },
   });
-  await Promise.all(
-    Object.values(jobs.queues).map((q) => q.obliterate({ force: true }).catch(() => undefined)),
-  );
-}, 60_000);
+  await jobs.reset();
+}, 90_000);
+
+/** Deletes everything this suite created, so reruns start from the same state. */
+async function removeE2eData(): Promise<void> {
+  const personas = await ctx.prisma.persona.findMany({
+    where: { slug: { startsWith: 'e2e-' } },
+    select: { id: true, campaigns: { select: { id: true } } },
+  });
+  const personaIds = personas.map((p) => p.id);
+  const campaignIds = personas.flatMap((p) => p.campaigns.map((c) => c.id));
+  // Publish and video job logs carry only the content id.
+  const content = await ctx.prisma.generatedContent.findMany({
+    where: { personaId: { in: personaIds } },
+    select: { id: true },
+  });
+  await ctx.prisma.jobLog.deleteMany({
+    where: {
+      OR: [
+        { personaId: { in: personaIds } },
+        { campaignId: { in: campaignIds } },
+        { contentId: { in: content.map((c) => c.id) } },
+      ],
+    },
+  });
+  await ctx.prisma.persona.deleteMany({ where: { id: { in: personaIds } } });
+}
 
 afterAll(async () => {
   await jobs.stop();
+  await removeE2eData();
   await app.close();
   await ctx.prisma.$disconnect();
-  pipelineProcess?.kill('SIGTERM');
+  stopPipeline();
 });
 
-describe('demo scenario (§26): persona → campaign → generate → approve → publish → learn', () => {
+describe('demo scenario (section 26): persona to campaign to generate to approve to publish to learn', () => {
   it('rejects unauthenticated requests', async () => {
     const response = await app.inject({ method: 'GET', url: '/personas' });
     expect(response.statusCode).toBe(401);
@@ -125,17 +345,49 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
       tone: 'warm, blunt, amused',
       humorStyle: 'dry',
       disclosureText: 'Virtual AI-driven professor character.',
+      cameraStyle: 'WEBCAM_DESK',
     });
     expect(persona.status).toBe(201);
     personaId = persona.body.id;
 
+    // Real upload: raw body in, stored file out.
+    const upload = await app.inject({
+      method: 'POST',
+      url: '/uploads?filename=steve%20face.png&folder=persona-assets',
+      headers: { ...auth, 'content-type': 'image/png' },
+      payload: makePng(64, 96, [120, 90, 60]),
+    });
+    expect(upload.statusCode).toBe(201);
+    const uploaded = upload.json();
+    expect(uploaded.contentType).toBe('image/png');
+    expect(uploaded.key).toMatch(/^uploads\/persona-assets\/.*steve-face\.png$/);
+
     const asset = await api('POST', `/personas/${personaId}/assets`, {
       type: 'FACE_REFERENCE',
       name: 'steve-face-v1',
-      url: 'file:///assets/steve-face.png',
+      url: uploaded.url,
       isDefault: true,
     });
     expect(asset.status).toBe(201);
+
+    // The stored file is served back to the authenticated panel...
+    const served = await app.inject({
+      method: 'GET',
+      url: `/files?url=${encodeURIComponent(uploaded.url)}`,
+      headers: auth,
+    });
+    expect(served.statusCode).toBe(200);
+    expect(served.headers['content-type']).toBe('image/png');
+    expect(served.rawPayload.subarray(1, 4).toString('ascii')).toBe('PNG');
+    // ...and nothing outside storage can be read through it.
+    const outside = await api('GET', `/files?url=${encodeURIComponent('file:///C:/Windows/win.ini')}`);
+    expect(outside.status).toBe(404);
+    const empty = await app.inject({
+      method: 'POST',
+      url: '/uploads?filename=nothing.png',
+      headers: { ...auth, 'content-type': 'image/png' },
+    });
+    expect(empty.statusCode).toBe(400);
 
     const memory = await api('POST', `/personas/${personaId}/memory`, {
       type: 'RECURRING_JOKE',
@@ -174,6 +426,8 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     expect(campaign.body.optimizationTarget).toBe('REACH');
     campaignId = campaign.body.id;
 
+    // A source whose file is NOT in storage: the renderer must skip it with a
+    // warning instead of fetching an arbitrary URL.
     const source = await api('POST', `/campaigns/${campaignId}/sources`, {
       type: 'APP_VIDEO',
       title: 'App screen recording',
@@ -182,7 +436,7 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     });
     expect(source.status).toBe(201);
 
-    // 1 video/day at 19:00 UTC + text post every 12h (§26 step 5).
+    // 1 video/day at 19:00 UTC + text post every 12h (section 26 step 5).
     const videoSchedule = await api('POST', `/campaigns/${campaignId}/schedules`, {
       platform: 'YOUTUBE',
       contentType: 'SHORT_VIDEO',
@@ -197,6 +451,20 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
       intervalMinutes: 720,
     });
     expect(textSchedule.status).toBe(201);
+
+    // Schedules can be paused and resumed; a bad cron is rejected up front.
+    const paused = await api('PATCH', `/campaigns/${campaignId}/schedules/${textSchedule.body.id}`, {
+      isActive: false,
+    });
+    expect(paused.body.isActive).toBe(false);
+    const resumed = await api('PATCH', `/campaigns/${campaignId}/schedules/${textSchedule.body.id}`, {
+      isActive: true,
+    });
+    expect(resumed.body.isActive).toBe(true);
+    const badCron = await api('PATCH', `/campaigns/${campaignId}/schedules/${videoSchedule.body.id}`, {
+      cronExpression: 'not a cron',
+    });
+    expect(badCron.status).toBe(400);
   });
 
   it('6-7. "Generate Now" produces a text post and a short video pending approval', async () => {
@@ -212,17 +480,61 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
       expect(item.guardrails.checklist.length).toBeGreaterThan(5);
     }
 
-    // Short video captured a storyboard for the Phase-4 video pipeline.
+    // The storyboard is captured; with a renderer available the final video
+    // is queued (PENDING), otherwise the draft stays a storyboard.
     const video = result.body.find((r: any) => r.content.contentType === 'SHORT_VIDEO');
-    const detail = await api('GET', `/content/${video.content.id}`);
-    expect(detail.body.videoAsset.status).toBe('STORYBOARD');
+    videoContentId = video.content.id;
+    const detail = await api('GET', `/content/${videoContentId}`);
+    expect(detail.body.videoAsset.status).toBe(videoAvailable ? 'PENDING' : 'STORYBOARD');
+    expect(detail.body.videoAsset.storyboardJson.brollPlan.length).toBeGreaterThan(0);
     expect(detail.body.approvals[0].status).toBe('PENDING');
   });
 
+  it('7b. renders the final video before it can be approved', async (test) => {
+    if (!videoAvailable) return test.skip();
+
+    // The reviewer approves the final cut, not a script still in production.
+    const early = await api('POST', `/approvals/${videoContentId}/approve`, {});
+    expect(early.status).toBe(409);
+    expect(early.body.error).toMatch(/still rendering/);
+
+    const outcome = await new VideoService(ctx).render(videoContentId);
+    expect(outcome.status).toBe('COMPLETE');
+
+    const detail = await api('GET', `/content/${videoContentId}`);
+    const asset = detail.body.videoAsset;
+    expect(asset.status).toBe('COMPLETE');
+    expect(asset.durationSec).toBeGreaterThan(3);
+    expect(asset.metadata.providers.renderer).toBeTruthy();
+    // The campaign source pointing outside storage was skipped, loudly.
+    expect(asset.metadata.warnings.join(' ')).toMatch(/not found in storage/);
+
+    for (const [url, type] of [
+      [asset.finalVideoUrl, 'video/mp4'],
+      [asset.thumbnailUrl, /^image\//],
+      [asset.subtitlesUrl, /subrip/],
+    ] as const) {
+      const file = await app.inject({
+        method: 'GET',
+        url: `/files?url=${encodeURIComponent(url)}`,
+        headers: auth,
+      });
+      expect(file.statusCode).toBe(200);
+      expect(String(file.headers['content-type'])).toMatch(type);
+      expect(file.rawPayload.length).toBeGreaterThan(20);
+    }
+
+    // A second render job for the same finished asset is a no-op.
+    const again = await new VideoService(ctx).render(videoContentId);
+    expect(again.status).toBe('SKIPPED');
+
+    const logs = await api('GET', '/settings/jobs?jobName=GenerateVideoJob');
+    expect(logs.body.some((l: any) => l.contentId === videoContentId && l.status === 'SUCCEEDED')).toBe(true);
+  }, 180_000);
+
   it('8-12. approval queue works; approving publishes via manual export', async () => {
     const queue = await api('GET', '/approvals');
-    // The shared dev DB may hold pending items from other campaigns
-    // (e.g. seeded-campaign scheduler output) — scope to this suite's.
+    // Scope to this suite's campaign (other suites may add their own later).
     const ours = queue.body.filter((c: any) => c.campaign?.name === 'e2e GuidedGenius');
     expect(ours.length).toBeGreaterThanOrEqual(2);
 
@@ -241,26 +553,24 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     const published = await api('GET', '/published');
     const post = published.body.find((p: any) => p.generatedContentId === textItem.id);
     expect(post.platform).toBe('MANUAL_EXPORT');
-    const bundle = await readFile(
-      join(
-        storageDir,
-        'exports',
-        'e2e-professor-steve',
-        'e2e-guidedgenius',
-        textItem.id,
-        'post.txt',
-      ),
-      'utf8',
-    );
+    const exportDir = (id: string) =>
+      join(storageDir, 'exports', 'e2e-professor-steve', 'e2e-guidedgenius', id);
+    const bundle = await readFile(join(exportDir(textItem.id), 'post.txt'), 'utf8');
     expect(bundle.length).toBeGreaterThan(50);
 
+    // No YouTube account is connected, so the video also exports manually -
+    // and the bundle carries the finished video itself.
     const approvedVideo = await api('POST', `/approvals/${videoItem.id}/approve`, {});
     expect(approvedVideo.body.status).toBe('PUBLISHED');
+    if (videoAvailable) {
+      const exported = await readFile(join(exportDir(videoItem.id), 'video.mp4'));
+      expect(exported.length).toBeGreaterThan(1000);
+    }
   });
 
   it('13-15. metrics ingestion produces a learning insight that feeds future generations', async () => {
     const published = await api('GET', '/published');
-    // Scope to this suite's campaign — the dev DB may hold other posts.
+    // Scope to this suite's campaign.
     const mine = published.body.filter(
       (p: any) => p.generatedContent?.campaign?.name === 'e2e GuidedGenius',
     );
@@ -280,12 +590,12 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     expect(insight.status).toBe(200);
     expect(insight.body.insight.confidence).toBeGreaterThan(0);
 
-    // §12.3: the insight became persona memory…
+    // Section 12.3: the insight became persona memory...
     const memories = await api('GET', `/personas/${personaId}/memory?q=broll`);
     const learning = memories.body.find((m: any) => m.type === 'CAMPAIGN_LEARNING');
     expect(learning).toBeTruthy();
 
-    // …and §12.4: the next generation's prompt includes the learning.
+    // ...and section 12.4: the next generation's prompt includes the learning.
     const next = await api('POST', `/generation/run/${campaignId}`, {
       platform: 'X',
       contentType: 'TEXT_POST',
@@ -310,7 +620,12 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     expect(rejected.body.status).toBe('REJECTED');
 
     const memories = await api('GET', `/personas/${personaId}/memory`);
-    expect(memories.body.some((m: any) => m.type === 'FAILED_HOOK')).toBe(true);
+    const failedHook = memories.body.find((m: any) => m.type === 'FAILED_HOOK');
+    expect(failedHook).toBeTruthy();
+
+    // Memories can be pruned by the operator.
+    const removed = await api('DELETE', `/personas/${personaId}/memory/${failedHook.id}`);
+    expect(removed.body.deleted).toBe(true);
   });
 
   it('guardrails re-run on edit and block bad edits from approval', async () => {
@@ -320,7 +635,7 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     });
     const contentId = generated.body.content.id;
 
-    // Sneak a banned claim in via edit → guardrails catch it → NEEDS_EDIT.
+    // Sneak a banned claim in via edit: guardrails catch it, status NEEDS_EDIT.
     const badEdit = await api('POST', `/approvals/${contentId}/edit`, {
       bodyText: 'GuidedGenius: guaranteed marks improvement for every child!',
     });
@@ -329,7 +644,7 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     const blockedApproval = await api('POST', `/approvals/${contentId}/approve`, {});
     expect(blockedApproval.status).toBe(409);
 
-    // Fix it → approvable again.
+    // Fix it: approvable again.
     const goodEdit = await api('POST', `/approvals/${contentId}/edit`, {
       bodyText: 'GuidedGenius helps make learning interactive. Worth a look.',
     });
@@ -354,7 +669,7 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     expect(old.body.status).toBe('ARCHIVED');
   });
 
-  it('scheduled approval publishes via the BullMQ scheduler tick', async () => {
+  it('scheduled approval publishes via the scheduler tick', async () => {
     const scheduledFor = new Date(Date.now() + 1500).toISOString();
     const generated = await api('POST', `/generation/run/${campaignId}`, {
       platform: 'X',
@@ -383,6 +698,30 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     expect(status).toBe('PUBLISHED');
   }, 30_000);
 
+  it('rescheduling an approved item moves it between SCHEDULED and published', async () => {
+    const generated = await api('POST', `/generation/run/${campaignId}`, {
+      platform: 'X',
+      contentType: 'TEXT_POST',
+      scheduledFor: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    const contentId = generated.body.content.id;
+    const approved = await api('POST', `/approvals/${contentId}/approve`, {});
+    expect(approved.body.status).toBe('SCHEDULED');
+
+    const later = new Date(Date.now() + 7_200_000).toISOString();
+    const moved = await api('POST', `/content/${contentId}/schedule`, { scheduledFor: later });
+    expect(moved.body.status).toBe('SCHEDULED');
+    expect(new Date(moved.body.scheduledFor).toISOString()).toBe(later);
+
+    // Clearing the time on an approved item publishes it now.
+    const now = await api('POST', `/content/${contentId}/schedule`, { scheduledFor: null });
+    expect(now.body.status).toBe('PUBLISHED');
+
+    // A published item's schedule is closed.
+    const closed = await api('POST', `/content/${contentId}/schedule`, { scheduledFor: later });
+    expect(closed.status).toBe(409);
+  });
+
   it('scheduler tick generates content for due schedules and respects backlog limits', async () => {
     // Make the interval schedule due now.
     await ctx.prisma.contentSchedule.updateMany({
@@ -408,8 +747,8 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     expect(schedule.nextRunAt!.getTime()).toBeGreaterThan(Date.now() - 60_000);
   }, 30_000);
 
-  it('enforces build-spec §2.6/§2.7/§7.1 on DEBUNK campaigns', async () => {
-    // §2.7: DEBUNK cannot optimize for engagement/reach.
+  it('enforces build-spec sections 2.6 / 2.7 / 7.1 on DEBUNK campaigns', async () => {
+    // 2.7: DEBUNK cannot optimize for engagement/reach.
     const badTarget = await api('POST', '/campaigns', {
       personaId,
       name: 'e2e Bad Debunk',
@@ -432,7 +771,7 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     expect(debunk.body.optimizationTarget).toBe('CLARITY');
     const debunkId = debunk.body.id;
 
-    // §7.1 (conservative default): no automated schedules for DEBUNK.
+    // 7.1 (conservative default): no automated schedules for DEBUNK.
     const schedule = await api('POST', `/campaigns/${debunkId}/schedules`, {
       platform: 'X',
       contentType: 'TEXT_POST',
@@ -461,9 +800,9 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     expect(generated.body.content.sourceCitations.length).toBeGreaterThan(0);
     expect(generated.body.guardrails.warnings.join(' ')).toMatch(/Reviewer must confirm/);
 
-    // §2.6 test A: sneaking advocacy in via edit gets blocked.
+    // 2.6 test A: sneaking advocacy in via edit gets blocked.
     const advocacyEdit = await api('POST', `/approvals/${generated.body.content.id}/edit`, {
-      bodyText: 'The clip is edited — and that is why you should vote against the measure.',
+      bodyText: 'The clip is edited - and that is why you should vote against the measure.',
     });
     expect(advocacyEdit.body.status).toBe('NEEDS_EDIT');
     const blocked = await api('POST', `/approvals/${generated.body.content.id}/approve`, {});
@@ -479,7 +818,7 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     await api('PATCH', `/campaigns/${debunkId}`, { status: 'ARCHIVED' });
   });
 
-  it('blocks cross-persona coordination on the same subject (§2.4)', async () => {
+  it('blocks cross-persona coordination on the same subject (section 2.4)', async () => {
     const second = await api('POST', '/personas', {
       name: 'e2e GadgetGwen',
       personaType: 'VIRTUAL_INFLUENCER',
@@ -506,12 +845,267 @@ describe('demo scenario (§26): persona → campaign → generate → approve �
     expect(distinct.status).toBe(201);
   });
 
-  it('records job logs with cost tracking (§24, §25)', async () => {
+  it('records job logs with cost tracking (sections 24, 25)', async () => {
     const logs = await api('GET', '/settings/jobs');
     expect(logs.body.length).toBeGreaterThan(0);
     const generation = logs.body.filter((l: any) => l.jobName === 'GenerateContentJob');
     expect(generation.length).toBeGreaterThan(0);
-    expect(generation[0].status).toBe('SUCCEEDED');
-    expect(generation[0].durationMs).toBeGreaterThanOrEqual(0);
+    const succeeded = generation.find((l: any) => l.status === 'SUCCEEDED');
+    expect(succeeded.durationMs).toBeGreaterThanOrEqual(0);
+    // Generation logs carry the content they produced and what a retry needs.
+    expect(succeeded.contentId).toBeTruthy();
+    expect(succeeded.metadata.contentType).toBeTruthy();
+
+    // Only failed jobs can be retried.
+    const retry = await api('POST', `/settings/jobs/${succeeded.id}/retry`);
+    expect(retry.status).toBe(409);
+  });
+});
+
+describe('platform accounts and automatic publishing (build-spec M3, fake platform APIs)', () => {
+  it('stores manual accounts without ever returning token material', async () => {
+    const manual = await api('POST', `/personas/${personaId}/accounts`, {
+      platform: 'INSTAGRAM',
+      handle: '@e2e_steve_ig',
+    });
+    expect(manual.status).toBe(201);
+    expect(manual.body.handle).toBe('e2e_steve_ig');
+    expect(manual.body.authStatus).toBe('MANUAL');
+    expect(manual.body.hasToken).toBe(false);
+
+    const listed = await api('GET', `/personas/${personaId}/accounts`);
+    const serialized = JSON.stringify(listed.body);
+    expect(serialized).not.toMatch(/Encrypted/);
+
+    // Platforms with no API connection cannot start OAuth.
+    const noOauth = await api('POST', `/personas/${personaId}/accounts/oauth/instagram/start`);
+    expect(noOauth.status).toBe(400);
+    // YouTube OAuth is not configured in this test environment.
+    const unconfigured = await api('POST', `/personas/${personaId}/accounts/oauth/youtube/start`);
+    expect(unconfigured.status).toBe(409);
+    expect(unconfigured.body.error).toMatch(/YOUTUBE_CLIENT_ID/);
+
+    const removed = await api('DELETE', `/personas/${personaId}/accounts/${manual.body.id}`);
+    expect(removed.body.deleted).toBe(true);
+  });
+
+  it('connects an X account through OAuth (PKCE) and rejects forged callbacks', async () => {
+    const start = await api('POST', `/personas/${personaId}/accounts/oauth/x/start`);
+    expect(start.status).toBe(200);
+    const authorize = new URL(start.body.url);
+    expect(authorize.origin + authorize.pathname).toBe('https://x.com/i/oauth2/authorize');
+    expect(authorize.searchParams.get('client_id')).toBe('x-client-id');
+    expect(authorize.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(authorize.searchParams.get('redirect_uri')).toBe(start.body.redirectUri);
+    const state = authorize.searchParams.get('state')!;
+
+    // The callback is reachable without the bearer token (the platform
+    // redirects the user's browser), but only with a state we issued.
+    const forged = await app.inject({ method: 'GET', url: '/oauth/x/callback?code=abc&state=forged' });
+    expect(forged.statusCode).toBe(400);
+    const wrongPlatform = await app.inject({
+      method: 'GET',
+      url: `/oauth/linkedin/callback?code=abc&state=${encodeURIComponent(state)}`,
+    });
+    expect(wrongPlatform.statusCode).toBe(400);
+
+    const callback = await app.inject({
+      method: 'GET',
+      url: `/oauth/x/callback?code=auth-code-1&state=${encodeURIComponent(state)}`,
+    });
+    expect(callback.statusCode).toBe(200);
+    expect(callback.body).toContain('e2e_steve');
+
+    // The code exchange carried the PKCE verifier.
+    const exchange = platformCalls.find(
+      (c) => c.url.startsWith('https://api.x.com/2/oauth2/token') && c.body?.includes('authorization_code'),
+    );
+    expect(exchange?.body).toContain('code_verifier=');
+
+    const accounts = await api('GET', `/personas/${personaId}/accounts`);
+    const account = accounts.body.find((a: any) => a.platform === 'X');
+    expect(account.authStatus).toBe('CONNECTED');
+    expect(account.handle).toBe('e2e_steve');
+    expect(account.externalId).toBe('4242');
+    expect(account.hasToken).toBe(true);
+    expect(account.canRefresh).toBe(true);
+  });
+
+  it('publishes an approved text post to X and pulls its metrics', async () => {
+    const generated = await api('POST', `/generation/run/${campaignId}`, {
+      platform: 'X',
+      contentType: 'TEXT_POST',
+    });
+    const contentId = generated.body.content.id;
+    const approved = await api('POST', `/approvals/${contentId}/approve`, {});
+    expect(approved.body.status).toBe('PUBLISHED');
+
+    const detail = await api('GET', `/content/${contentId}`);
+    expect(detail.body.publishedPost.platform).toBe('X');
+    expect(detail.body.publishedPost.platformUrl).toMatch(/^https:\/\/x\.com\/e2e_steve\/status\/\d+$/);
+
+    const tweet = platformCalls.filter((c) => c.url === 'https://api.x.com/2/tweets').at(-1)!;
+    expect(tweet.headers.authorization).toMatch(/^Bearer x-access-/);
+    expect(JSON.parse(tweet.body!).text.length).toBeLessThanOrEqual(280);
+
+    const ingest = await api('POST', '/analytics/ingest');
+    expect(ingest.body.fetched).toBeGreaterThanOrEqual(1);
+    const metrics = await api('GET', `/published/${detail.body.publishedPost.id}/metrics`);
+    expect(metrics.body[0].views).toBe(1200);
+    expect(metrics.body[0].shares).toBe(6);
+  });
+
+  it('refreshes an expired token before publishing', async () => {
+    await ctx.prisma.platformAccount.updateMany({
+      where: { personaId, platform: 'X' },
+      data: { tokenExpiresAt: new Date(Date.now() - 60_000) },
+    });
+    const refreshesBefore = platformCalls.filter((c) => c.body?.includes('grant_type=refresh_token')).length;
+
+    const generated = await api('POST', `/generation/run/${campaignId}`, {
+      platform: 'X',
+      contentType: 'TEXT_POST',
+    });
+    const approved = await api('POST', `/approvals/${generated.body.content.id}/approve`, {});
+    expect(approved.body.status).toBe('PUBLISHED');
+
+    const refreshes = platformCalls.filter((c) => c.body?.includes('grant_type=refresh_token'));
+    expect(refreshes.length).toBe(refreshesBefore + 1);
+    const account = await ctx.prisma.platformAccount.findFirstOrThrow({
+      where: { personaId, platform: 'X' },
+    });
+    expect(account.tokenExpiresAt!.getTime()).toBeGreaterThan(Date.now());
+    expect(account.authStatus).toBe('CONNECTED');
+  });
+
+  it('uploads an approved short video to YouTube with the AI-content label', async (test) => {
+    if (!videoAvailable) return test.skip();
+
+    // Manual token entry (the operator pasted a token instead of using OAuth).
+    const connected = await api('POST', `/personas/${personaId}/accounts`, {
+      platform: 'YOUTUBE',
+      handle: 'e2e-steve-channel',
+      externalId: 'UC-e2e',
+      accessToken: 'yt-access-token',
+    });
+    expect(connected.body.authStatus).toBe('CONNECTED');
+
+    const generated = await api('POST', `/generation/run/${campaignId}`, {
+      platform: 'YOUTUBE',
+      contentType: 'SHORT_VIDEO',
+    });
+    const contentId = generated.body.content.id;
+    const outcome = await new VideoService(ctx).render(contentId);
+    expect(outcome.status).toBe('COMPLETE');
+
+    const approved = await api('POST', `/approvals/${contentId}/approve`, {});
+    expect(approved.body.status).toBe('PUBLISHED');
+    const detail = await api('GET', `/content/${contentId}`);
+    expect(detail.body.publishedPost.platform).toBe('YOUTUBE');
+    expect(detail.body.publishedPost.platformUrl).toBe('https://www.youtube.com/shorts/yt-video-1');
+
+    const init = platformCalls.find(
+      (c) =>
+        c.method === 'POST' && c.url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos'),
+    )!;
+    expect(init.headers.authorization).toBe('Bearer yt-access-token');
+    const snippet = JSON.parse(init.body!);
+    // Disclosure is a hard rule: the platform-native synthetic-media flag is
+    // set and the persona's disclosure line is in the description.
+    expect(snippet.status.containsSyntheticMedia).toBe(true);
+    expect(snippet.snippet.description).toContain('Virtual AI-driven professor character.');
+    expect(platformCalls.some((c) => c.url === YOUTUBE_SESSION_URL && c.method === 'PUT')).toBe(true);
+  }, 180_000);
+
+  it('a failed platform publish is retryable and can fall back to manual export', async () => {
+    // Break the X API for one call.
+    const original = ctx.publishing;
+    const failing: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === 'https://api.x.com/2/tweets') {
+        return new Response(JSON.stringify({ title: 'Forbidden', detail: 'duplicate content' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return fakeFetch(input, init);
+    };
+    ctx.publishing = new PublishingRegistry(ctx.storage, { fetchImpl: failing });
+    try {
+      const generated = await api('POST', `/generation/run/${campaignId}`, {
+        platform: 'X',
+        contentType: 'TEXT_POST',
+      });
+      const contentId = generated.body.content.id;
+      const approved = await api('POST', `/approvals/${contentId}/approve`, {});
+      expect(approved.status).toBe(502);
+
+      const failed = await api('GET', `/content/${contentId}`);
+      expect(failed.body.status).toBe('FAILED');
+      expect(failed.body.lastError).toMatch(/403/);
+      expect(failed.body.publishedPost).toBeNull();
+
+      // The operator gives up on the API and exports by hand instead.
+      const exported = await api('POST', `/publish/${contentId}`, { manual: true });
+      expect(exported.status).toBe(200);
+      const done = await api('GET', `/content/${contentId}`);
+      expect(done.body.status).toBe('PUBLISHED');
+      expect(done.body.lastError).toBeNull();
+      expect(done.body.publishedPost.platform).toBe('MANUAL_EXPORT');
+    } finally {
+      ctx.publishing = original;
+    }
+  });
+});
+
+describe('control-room rollups', () => {
+  it('dashboard, analytics, calendar, costs, providers, templates and assets respond with real data', async () => {
+    const dashboard = await api('GET', '/dashboard');
+    expect(dashboard.status).toBe(200);
+    expect(dashboard.body.counts.postsPublished).toBeGreaterThanOrEqual(2);
+    expect(dashboard.body.totals.views).toBeGreaterThanOrEqual(47_300);
+    expect(dashboard.body.bestHook).toBeTruthy();
+    expect(dashboard.body.queue.driver).toBe(ctx.env.QUEUE_DRIVER);
+
+    const overview = await api('GET', `/analytics/overview?campaignId=${campaignId}`);
+    expect(overview.body.totals.views).toBeGreaterThanOrEqual(47_300);
+    expect(overview.body.byPlatform.length).toBeGreaterThan(0);
+    expect(overview.body.bestHooks.length).toBeGreaterThan(0);
+    expect(overview.body.insights.length).toBeGreaterThan(0);
+
+    const calendar = await api('GET', '/calendar');
+    const types = new Set(calendar.body.events.map((e: any) => e.type));
+    expect(types.has('PUBLISHED')).toBe(true);
+    expect(types.has('GENERATION')).toBe(true);
+
+    const costs = await api('GET', '/analytics/costs');
+    expect(costs.status).toBe(200);
+    expect(costs.body.totalUsd).toBeGreaterThanOrEqual(0);
+    expect(costs.body.publishedPosts).toBeGreaterThanOrEqual(2);
+
+    const providers = await api('GET', '/settings/providers');
+    expect(providers.body.pipeline.reachable).toBe(true);
+    expect(providers.body.publishing.implemented).toEqual(
+      expect.arrayContaining(['YOUTUBE', 'X', 'LINKEDIN']),
+    );
+    expect(providers.body.publishing.manualOnly).toEqual(
+      expect.arrayContaining(['INSTAGRAM', 'TIKTOK', 'WHATSAPP']),
+    );
+    expect(providers.body.publishing.oauth.find((o: any) => o.platform === 'X').configured).toBe(true);
+    expect(providers.body.video.renderer.available).toBe(videoAvailable);
+
+    const templates = await api('GET', '/templates');
+    expect(templates.body.personas.some((t: any) => t.key === 'professor-steve')).toBe(true);
+    expect(templates.body.campaigns.some((t: any) => t.key === 'guidedgenius')).toBe(true);
+
+    const assets = await api('GET', '/assets');
+    expect(assets.body.some((a: any) => a.kind === 'PERSONA_ASSET' && a.previewable)).toBe(true);
+    if (videoAvailable) {
+      expect(assets.body.some((a: any) => a.kind === 'GENERATED_VIDEO')).toBe(true);
+    }
+
+    const filtered = await api('GET', `/content?campaignId=${campaignId}&status=PUBLISHED&riskLevel=LOW`);
+    expect(filtered.body.length).toBeGreaterThan(0);
+    expect(filtered.body.every((c: any) => c.status === 'PUBLISHED')).toBe(true);
   });
 });

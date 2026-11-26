@@ -1,274 +1,341 @@
-import { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { api, type Campaign, type ContentItem, type Insight, type PublishedPost } from '../api';
-import { StatusBadge, useLoad } from '../components/util';
+// Copyright (c) 2026 Raahil Kulshreshtha
 
-interface Analytics {
-  totals: { views: number; likes: number; comments: number; shares: number };
-  insights: Insight[];
-}
+import { useEffect, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import {
+  api,
+  type Campaign,
+  type CampaignAnalytics,
+  type CampaignDetail,
+  type ContentItem,
+  type Insight,
+} from '../api';
+import { InsightList, Stat } from '../components/AnalyticsView';
+import {
+  BasicsFields,
+  GuardrailFields,
+  StrategyFields,
+  campaignFormProblem,
+  campaignPayload,
+  campaignToForm,
+  guardrailPayload,
+  guardrailsToForm,
+  type CampaignForm,
+  type GuardrailForm,
+} from '../components/CampaignFields';
+import { CampaignGenerate } from '../components/CampaignGenerate';
+import { CampaignSchedules } from '../components/CampaignSchedules';
+import { CampaignSources } from '../components/CampaignSources';
+import { ConfirmButton } from '../components/ConfirmButton';
+import { PublishedRow } from '../components/PublishedRow';
+import { Tabs } from '../components/Tabs';
+import { EmptyState, ErrorBox, Loading, OkBox, StatusBadge, useAction, useLoad } from '../components/util';
+import { formatCompact, formatDate, label } from '../lib/format';
 
-/** Build-spec §5 Screen 4 — campaign dashboard. */
+const TABS = ['overview', 'settings', 'guardrails', 'schedules', 'sources'] as const;
+type TabKey = (typeof TABS)[number];
+
 export function CampaignDashboardPage() {
   const { id } = useParams<{ id: string }>();
-  const campaignLoad = useLoad(() => api.get<Campaign>(`/campaigns/${id}`), [id]);
-  const analyticsLoad = useLoad(() => api.get<Analytics>(`/campaigns/${id}/analytics`), [id]);
-  const contentLoad = useLoad(
-    () => api.get<ContentItem[]>(`/content?campaignId=${id}&take=100`),
-    [id],
-  );
-  const publishedLoad = useLoad(() => api.get<PublishedPost[]>('/published'), [id]);
+  return <CampaignView key={id} id={id ?? ''} />;
+}
 
-  const campaign = campaignLoad.data;
-  const [error, setError] = useState<string | null>(null);
-  const [ok, setOk] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [claim, setClaim] = useState('');
+/** Edit basics and strategy (PATCH /campaigns/:id). */
+function SettingsTab({ campaign, onSaved }: { campaign: CampaignDetail; onSaved: () => void }) {
+  const [form, setForm] = useState<CampaignForm>(() => campaignToForm(campaign));
+  const save = useAction();
+  const patch = (changes: Partial<CampaignForm>) => setForm((current) => ({ ...current, ...changes }));
 
-  if (campaignLoad.error) return <div className="errbox">{campaignLoad.error}</div>;
-  if (!campaign) return <p className="muted">Loading…</p>;
+  useEffect(() => {
+    setForm(campaignToForm(campaign));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [campaign.updatedAt]);
 
-  const pending = contentLoad.data?.filter((c) => c.status === 'PENDING_APPROVAL').length ?? 0;
-  const published = contentLoad.data?.filter((c) => c.status === 'PUBLISHED').length ?? 0;
-  const campaignPosts =
-    publishedLoad.data?.filter((p) =>
-      contentLoad.data?.some((c) => c.id === p.generatedContentId),
-    ) ?? [];
-  const isDebunk = campaign.campaignType === 'DEBUNK';
-
-  const reloadAll = () => {
-    contentLoad.reload();
-    analyticsLoad.reload();
-    publishedLoad.reload();
-  };
-
-  const generateNow = async () => {
-    setBusy(true);
-    setError(null);
-    setOk(null);
-    try {
-      if (isDebunk) {
-        await api.post(`/generation/run/${campaign.id}`, {
-          platform: 'X',
-          contentType: 'TEXT_POST',
-          claimToDebunk: claim,
-        });
-      } else {
-        await api.post('/generation/run', { campaignId: campaign.id });
-      }
-      setOk('Generated — see the Approval Queue.');
-      setClaim('');
-      reloadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
+  const submit = async () => {
+    const problem = campaignFormProblem(form);
+    if (problem) {
+      save.setError(problem);
+      return;
     }
-  };
-
-  const runInsights = async () => {
-    setBusy(true);
-    setError(null);
-    setOk(null);
-    try {
-      const result = await api.post<{ insight: unknown; reason?: string }>(
-        `/analytics/insights/${campaign.id}`,
-      );
-      setOk(result.insight ? 'New learning insight generated.' : (result.reason ?? 'No insight.'));
-      analyticsLoad.reload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    const result = await save.run(
+      () => api.patch<Campaign>(`/campaigns/${campaign.id}`, campaignPayload(form, campaign)),
+      'Campaign saved.',
+    );
+    if (result.ok) onSaved();
   };
 
   return (
+    <div className="stack" style={{ maxWidth: 860 }}>
+      <div className="card stack">
+        <div className="card-title">Basics</div>
+        <BasicsFields form={form} onChange={patch} original={campaign} />
+      </div>
+      <div className="card stack">
+        <div className="card-title">Strategy</div>
+        <StrategyFields form={form} onChange={patch} original={campaign} />
+      </div>
+      <ErrorBox message={save.error} />
+      <OkBox message={save.ok} />
+      <div className="row">
+        <button type="button" disabled={save.busy} onClick={submit}>
+          {save.busy ? 'Saving...' : 'Save changes'}
+        </button>
+        <button type="button" className="secondary" disabled={save.busy} onClick={() => setForm(campaignToForm(campaign))}>
+          Discard changes
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Edit guardrails (PATCH /campaigns/:id with `guardrails`). */
+function GuardrailsTab({ campaign, onSaved }: { campaign: CampaignDetail; onSaved: () => void }) {
+  const [form, setForm] = useState<GuardrailForm>(() => guardrailsToForm(campaign.guardrailConfig));
+  const save = useAction();
+
+  const submit = async () => {
+    const result = await save.run(
+      () => api.patch<Campaign>(`/campaigns/${campaign.id}`, { guardrails: guardrailPayload(form) }),
+      'Guardrails saved. They apply to the next draft; existing drafts are re-checked when edited.',
+    );
+    if (result.ok) onSaved();
+  };
+
+  return (
+    <div className="card stack" style={{ maxWidth: 860 }}>
+      <div className="card-title">Campaign guardrails</div>
+      <GuardrailFields form={form} onChange={(changes) => setForm((current) => ({ ...current, ...changes }))} />
+      <ErrorBox message={save.error} />
+      <OkBox message={save.ok} />
+      <div className="row">
+        <button type="button" disabled={save.busy} onClick={submit}>
+          {save.busy ? 'Saving...' : 'Save guardrails'}
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          disabled={save.busy}
+          onClick={() => setForm(guardrailsToForm(campaign.guardrailConfig))}
+        >
+          Discard changes
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Learnings({
+  campaignId,
+  insights,
+  onChanged,
+}: {
+  campaignId: string;
+  insights: Insight[];
+  onChanged: () => void;
+}) {
+  const action = useAction();
+  const run = async () => {
+    const result = await action.run(
+      () => api.post<{ insight: Insight | null; reason?: string }>(`/analytics/insights/${campaignId}`),
+      (value) => (value.insight ? 'New learning insight generated and saved to persona memory.' : (value.reason ?? 'No new insight.')),
+    );
+    if (result.ok) onChanged();
+  };
+  return (
     <>
-      <div className="page-head">
-        <h1>
-          {campaign.name} <span className="muted">· {campaign.persona?.name}</span>
-        </h1>
-        <StatusBadge status={campaign.status} />
+      <div className="row-between">
+        <h2>Latest learnings</h2>
+        <button type="button" className="secondary" disabled={action.busy} onClick={run}>
+          {action.busy ? 'Running...' : 'Run the learning loop'}
+        </button>
       </div>
-      <div className="row small muted" style={{ marginBottom: 12 }}>
-        <span className="badge">{campaign.campaignType}</span>
-        <span>optimize: {campaign.optimizationTarget.toLowerCase()}</span>
-        {campaign.subject && <span>subject: {campaign.subject}</span>}
-      </div>
-
-      <div className="stat-grid">
-        <div className="stat">
-          <div className="value">{published}</div>
-          <div className="label">Published</div>
-        </div>
-        <div className="stat">
-          <div className="value">{pending}</div>
-          <div className="label">Pending approval</div>
-        </div>
-        <div className="stat">
-          <div className="value">{analyticsLoad.data?.totals.views?.toLocaleString() ?? '—'}</div>
-          <div className="label">Total views</div>
-        </div>
-        <div className="stat">
-          <div className="value">{analyticsLoad.data?.insights.length ?? 0}</div>
-          <div className="label">Learnings</div>
-        </div>
-      </div>
-
-      {error && <div className="errbox">{error}</div>}
-      {ok && <div className="okbox">{ok}</div>}
-
-      <div className="card">
-        <div className="card-title">Generate</div>
-        {isDebunk ? (
-          <div className="stack">
-            <div className="note">
-              Debunk topics are human-picked per item (§7.1). Enter the specific claim; the generated
-              correction must cite a primary source and contain no advocacy.
-            </div>
-            <label className="field">
-              Claim to debunk
-              <input
-                value={claim}
-                onChange={(e) => setClaim(e.target.value)}
-                placeholder='e.g. "the viral clip shows the whole exchange"'
-              />
-            </label>
-            <div>
-              <button disabled={busy || claim.trim().length < 5} onClick={generateNow}>
-                Generate debunk draft
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="row">
-            <button disabled={busy} onClick={generateNow}>
-              Generate Now (all schedules)
-            </button>
-            <span className="note">Drafts land in the Approval Queue — nothing publishes on its own.</span>
-          </div>
-        )}
-        {pending > 0 && (
-          <p className="small" style={{ marginBottom: 0 }}>
-            <Link to="/approvals">→ {pending} item(s) waiting in the Approval Queue</Link>
-          </p>
-        )}
-      </div>
-
-      <h2>Latest learnings</h2>
-      {analyticsLoad.data?.insights.length ? (
-        analyticsLoad.data.insights.slice(0, 3).map((insight) => (
-          <div className="card" key={insight.id}>
-            <div className="card-title small">Learn: “{insight.insight}”</div>
-            <div className="small muted">{insight.actionRecommendation}</div>
-            <div className="small muted">confidence {(insight.confidence * 100).toFixed(0)}%</div>
-          </div>
-        ))
-      ) : (
-        <p className="muted small">
-          No learnings yet — publish at least 2 items and record their metrics, then{' '}
-          <a onClick={runInsights} style={{ cursor: 'pointer' }}>
-            run the learning loop
-          </a>
-          .
+      <ErrorBox message={action.error} />
+      {action.ok && <div className="infobox">{action.ok}</div>}
+      <InsightList
+        insights={insights.slice(0, 3)}
+        empty="No learnings yet. Publish at least two items, record their metrics, then run the learning loop."
+      />
+      {insights.length > 3 && (
+        <p className="small">
+          <Link to={`/analytics?campaignId=${encodeURIComponent(campaignId)}`}>See all {insights.length} learnings in Analytics</Link>
         </p>
       )}
-      {analyticsLoad.data?.insights.length ? (
-        <button className="secondary" disabled={busy} onClick={runInsights}>
-          Re-run learning loop
-        </button>
-      ) : null}
-
-      <h2>Published</h2>
-      {campaignPosts.length === 0 && <p className="muted small">Nothing published yet.</p>}
-      {campaignPosts.map((post) => (
-        <PublishedRow key={post.id} post={post} onSaved={reloadAll} />
-      ))}
     </>
   );
 }
 
-function PublishedRow({ post, onSaved }: { post: PublishedPost; onSaved: () => void }) {
-  const [showForm, setShowForm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [metrics, setMetrics] = useState({
-    views: 0, likes: 0, comments: 0, shares: 0, saves: 0, clicks: 0,
-  });
-  const [missionMetric, setMissionMetric] = useState('');
-  const snapshot = post.snapshots?.[0];
+/** Build-spec section 5 Screen 4: campaign dashboard, extended into the campaign's control page. */
+function CampaignView({ id }: { id: string }) {
+  const [params, setParams] = useSearchParams();
+  const requested = params.get('tab');
+  const tab: TabKey = (TABS as readonly string[]).includes(requested ?? '') ? (requested as TabKey) : 'overview';
 
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.post(`/published/${post.id}/metrics`, {
-        ...metrics,
-        ...(missionMetric.trim() !== '' ? { missionMetric: Number(missionMetric) } : {}),
-      });
-      setShowForm(false);
-      onSaved();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+  const campaignLoad = useLoad(() => api.get<CampaignDetail>(`/campaigns/${id}`), [id]);
+  const analyticsLoad = useLoad(() => api.get<CampaignAnalytics>(`/campaigns/${id}/analytics`), [id]);
+  const contentLoad = useLoad(
+    () => api.get<ContentItem[]>(`/content?campaignId=${encodeURIComponent(id)}&take=200`),
+    [id],
+  );
+  const status = useAction();
+  const campaign = campaignLoad.data;
+
+  const reloadActivity = () => {
+    contentLoad.refresh();
+    analyticsLoad.refresh();
   };
 
+  const setStatus = async (next: 'ACTIVE' | 'PAUSED', message: string) => {
+    const result = await status.run(() => api.patch<Campaign>(`/campaigns/${id}`, { status: next }), message);
+    if (result.ok) campaignLoad.refresh();
+  };
+  const archive = async () => {
+    const result = await status.run(() => api.del<Campaign>(`/campaigns/${id}`), 'Campaign archived.');
+    if (result.ok) campaignLoad.refresh();
+  };
+
+  if (!campaign) {
+    return (
+      <>
+        <div className="page-head">
+          <h1>Campaign</h1>
+          <Link to="/campaigns">Back to campaigns</Link>
+        </div>
+        {campaignLoad.loading && <Loading />}
+        <ErrorBox
+          message={campaignLoad.error === 'Not found' ? 'This campaign does not exist. It may have been deleted.' : campaignLoad.error}
+        />
+      </>
+    );
+  }
+
+  const analytics = analyticsLoad.data;
+  // Newest first (the API returns them unordered).
+  const publishedPosts = [...(analytics?.posts ?? [])].sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
+  const content = contentLoad.data ?? [];
+  const count = (...statuses: string[]) => content.filter((item) => statuses.includes(item.status)).length;
+  const pending = count('PENDING_APPROVAL');
+  const needsEdit = count('NEEDS_EDIT');
+  const queueLink = (statusFilter?: string) =>
+    `/content?campaignId=${encodeURIComponent(id)}${statusFilter ? `&status=${statusFilter}` : ''}`;
+
   return (
-    <div className="card">
-      <div className="row">
-        <span className="badge">{post.platform.replaceAll('_', ' ')}</span>
-        <span className="small">{post.generatedContent?.hook ?? post.generatedContent?.title ?? post.platformPostId}</span>
-      </div>
-      <div className="row small muted" style={{ marginTop: 6 }}>
-        {snapshot ? (
-          <>
-            <span>{snapshot.views.toLocaleString()} views</span>
-            <span>{snapshot.engagementRate}% engagement</span>
-            {snapshot.missionMetric != null && <span>mission {snapshot.missionMetric}</span>}
-          </>
-        ) : (
-          <span>No metrics yet</span>
-        )}
-        {post.platform === 'MANUAL_EXPORT' && post.platformUrl && (
-          <span className="mono">{post.platformUrl}</span>
-        )}
-        <button className="secondary" onClick={() => setShowForm((v) => !v)}>
-          {showForm ? 'Cancel' : 'Enter metrics'}
-        </button>
-      </div>
-      {showForm && (
-        <div className="row" style={{ marginTop: 8 }}>
-          {(['views', 'likes', 'comments', 'shares', 'saves', 'clicks'] as const).map((key) => (
-            <label className="field" key={key} style={{ width: 84 }}>
-              {key}
-              <input
-                type="number"
-                min={0}
-                value={metrics[key]}
-                onChange={(e) => setMetrics((m) => ({ ...m, [key]: Number(e.target.value) }))}
-              />
-            </label>
-          ))}
-          <label className="field" style={{ width: 110 }} title="Mission metric (e.g. completion rate) for CLARITY/COMPLETION campaigns">
-            mission
-            <input
-              type="number"
-              min={0}
-              step="0.01"
-              value={missionMetric}
-              placeholder="optional"
-              onChange={(e) => setMissionMetric(e.target.value)}
+    <>
+      <div className="page-head">
+        <div>
+          <div className="crumbs">
+            <Link to="/campaigns">Campaigns</Link> /{' '}
+            <Link to={`/personas/${campaign.personaId}`}>{campaign.persona.name}</Link>
+          </div>
+          <h1>{campaign.name}</h1>
+          <div className="row small" style={{ marginTop: 6 }}>
+            <StatusBadge status={campaign.status} />
+            <span className="badge">{label(campaign.campaignType)}</span>
+            <span className="muted">Optimize for {label(campaign.optimizationTarget).toLowerCase()}</span>
+            {campaign.subject && <span className="muted">Subject: {campaign.subject}</span>}
+            {(campaign.startDate || campaign.endDate) && (
+              <span className="muted">
+                {campaign.startDate ? formatDate(campaign.startDate) : 'No start'} to{' '}
+                {campaign.endDate ? formatDate(campaign.endDate) : 'open end'}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="row head-actions">
+          {campaign.status === 'ACTIVE' && (
+            <button type="button" className="secondary" disabled={status.busy} onClick={() => setStatus('PAUSED', 'Campaign paused.')}>
+              Pause
+            </button>
+          )}
+          {campaign.status === 'PAUSED' && (
+            <button type="button" disabled={status.busy} onClick={() => setStatus('ACTIVE', 'Campaign resumed.')}>
+              Resume
+            </button>
+          )}
+          {campaign.status === 'ARCHIVED' ? (
+            <button type="button" disabled={status.busy} onClick={() => setStatus('ACTIVE', 'Campaign restored.')}>
+              Restore
+            </button>
+          ) : (
+            <ConfirmButton
+              label="Archive"
+              confirmLabel="Yes, archive"
+              message="Archive this campaign? It stops generating; published posts stay live."
+              disabled={status.busy}
+              onConfirm={archive}
             />
-          </label>
-          <button disabled={busy} onClick={save}>
-            Save
-          </button>
+          )}
+        </div>
+      </div>
+
+      {campaign.status === 'PAUSED' && (
+        <div className="warnbox">This campaign is paused: schedules do not run and nothing can be generated until it is resumed.</div>
+      )}
+      {campaign.status === 'ARCHIVED' && <div className="warnbox">This campaign is archived. Restore it to use it again.</div>}
+      {campaign.persona.status !== 'ACTIVE' && (
+        <div className="warnbox">
+          The persona <Link to={`/personas/${campaign.personaId}`}>{campaign.persona.name}</Link> is{' '}
+          {label(campaign.persona.status).toLowerCase()}, so this campaign cannot generate.
         </div>
       )}
-      {error && <div className="errbox">{error}</div>}
-    </div>
+      <ErrorBox message={campaignLoad.error ?? status.error} />
+      <OkBox message={status.ok} />
+
+      <Tabs
+        tabs={[
+          { key: 'overview', label: 'Overview' },
+          { key: 'settings', label: 'Basics and strategy' },
+          { key: 'guardrails', label: 'Guardrails' },
+          { key: 'schedules', label: 'Schedules', count: campaign.schedules.length },
+          { key: 'sources', label: 'Sources', count: campaign.sources.length },
+        ]}
+        active={tab}
+        onChange={(key) => setParams(key === 'overview' ? {} : { tab: key }, { replace: true })}
+      />
+
+      {tab === 'overview' && (
+        <>
+          <ErrorBox message={analyticsLoad.error ? `Stats could not be loaded: ${analyticsLoad.error}` : null} />
+          <ErrorBox message={contentLoad.error ? `Content counts could not be loaded: ${contentLoad.error}` : null} />
+          <div className="stat-grid">
+            <Stat value={analytics ? analytics.posts.length : '-'} label="Published posts" to={queueLink('PUBLISHED')} />
+            <Stat value={pending} label="Pending approval" to={queueLink('PENDING_APPROVAL')} tone={pending > 0 ? 'amber' : undefined} />
+            <Stat value={needsEdit} label="Needs edit" to={queueLink('NEEDS_EDIT')} tone={needsEdit > 0 ? 'orange' : undefined} />
+            <Stat value={count('SCHEDULED')} label="Scheduled" to={queueLink('SCHEDULED')} />
+            <Stat value={count('FAILED')} label="Failed publishes" to={queueLink('FAILED')} tone={count('FAILED') > 0 ? 'red' : undefined} />
+            <Stat value={analytics ? formatCompact(analytics.totals.views) : '-'} label="Total views" />
+            <Stat value={analytics ? formatCompact(analytics.totals.likes) : '-'} label="Likes" />
+            <Stat value={analytics ? formatCompact(analytics.totals.comments) : '-'} label="Comments" />
+            <Stat value={analytics ? formatCompact(analytics.totals.shares) : '-'} label="Shares" />
+            <Stat value={analytics ? analytics.insights.length : '-'} label="Learnings" />
+          </div>
+
+          <CampaignGenerate campaign={campaign} onGenerated={reloadActivity} />
+          {pending + needsEdit > 0 && (
+            <p className="small">
+              <Link to="/approvals">{pending + needsEdit} item(s) from this campaign are waiting in the approval queue</Link>
+            </p>
+          )}
+
+          <Learnings campaignId={campaign.id} insights={analytics?.insights ?? []} onChanged={analyticsLoad.refresh} />
+
+          <h2>Published</h2>
+          {analyticsLoad.loading && !analytics && <Loading />}
+          {analytics && analytics.posts.length === 0 && (
+            <EmptyState title="Nothing published yet">
+              Generate a draft above, then approve it in the <Link to="/approvals">approval queue</Link>. Published
+              posts show up here with their metrics.
+            </EmptyState>
+          )}
+          {publishedPosts.map((post) => (
+            <PublishedRow key={post.id} post={post} onSaved={analyticsLoad.refresh} />
+          ))}
+        </>
+      )}
+
+      {tab === 'settings' && <SettingsTab campaign={campaign} onSaved={campaignLoad.refresh} />}
+      {tab === 'guardrails' && <GuardrailsTab campaign={campaign} onSaved={campaignLoad.refresh} />}
+      {tab === 'schedules' && <CampaignSchedules campaign={campaign} onChanged={campaignLoad.refresh} />}
+      {tab === 'sources' && <CampaignSources campaign={campaign} onChanged={campaignLoad.refresh} />}
+    </>
   );
 }
