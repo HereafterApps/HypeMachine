@@ -7,8 +7,10 @@ import {
   createPkcePair,
   exchangeCode,
   fetchAccountProfile,
+  isChannelPlatform,
   isOAuthPlatform,
   refreshAccessToken,
+  verifyChannel,
   type OAuthClient,
   type OAuthPlatform,
 } from '@hype/publishing';
@@ -23,6 +25,7 @@ interface OAuthState {
   personaId: string;
   platform: OAuthPlatform;
   verifier?: string;
+  productIds?: string[];
   expiresAt: number;
 }
 
@@ -41,7 +44,19 @@ export interface PublicAccount {
   hasToken: boolean;
   canRefresh: boolean;
   createdAt: Date;
+  personaName: string;
+  /** Products allowed to post through this account. */
+  products: { id: string; name: string }[];
 }
+
+const WITH_LINKS = {
+  persona: { select: { name: true } },
+  products: { include: { product: { select: { id: true, name: true } } } },
+} as const;
+type LinkedAccount = PlatformAccount & {
+  persona: { name: string };
+  products: { product: { id: string; name: string } }[];
+};
 
 /**
  * Platform accounts: OAuth connect, manual token entry, and token refresh.
@@ -51,7 +66,7 @@ export interface PublicAccount {
 export class AccountService {
   constructor(private readonly ctx: AppContext) {}
 
-  sanitize(account: PlatformAccount): PublicAccount {
+  sanitize(account: LinkedAccount): PublicAccount {
     return {
       id: account.id,
       personaId: account.personaId,
@@ -66,12 +81,69 @@ export class AccountService {
       hasToken: Boolean(account.accessTokenEncrypted),
       canRefresh: Boolean(account.refreshTokenEncrypted),
       createdAt: account.createdAt,
+      personaName: account.persona.name,
+      products: account.products.map((link) => link.product),
     };
+  }
+
+  async listAll(filter: { productId?: string } = {}): Promise<PublicAccount[]> {
+    const accounts = await this.ctx.prisma.platformAccount.findMany({
+      where: filter.productId ? { products: { some: { productId: filter.productId } } } : undefined,
+      include: WITH_LINKS,
+      orderBy: [{ platform: 'asc' }, { createdAt: 'asc' }],
+    });
+    return accounts.map((a) => this.sanitize(a));
+  }
+
+  private async load(accountId: string): Promise<PublicAccount> {
+    return this.sanitize(
+      await this.ctx.prisma.platformAccount.findUniqueOrThrow({ where: { id: accountId }, include: WITH_LINKS }),
+    );
+  }
+
+  /** Replaces the list of products allowed to post through an account. */
+  async setProducts(accountId: string, productIds: string[]): Promise<PublicAccount> {
+    await this.assertProducts(productIds);
+    await this.ctx.prisma.platformAccount.update({
+      where: { id: accountId },
+      data: { products: { deleteMany: {}, create: [...new Set(productIds)].map((productId) => ({ productId })) } },
+    });
+    return this.load(accountId);
+  }
+
+  private async assertProducts(productIds: string[]): Promise<void> {
+    const unique = [...new Set(productIds)];
+    const found = await this.ctx.prisma.product.count({ where: { id: { in: unique } } });
+    if (found !== unique.length) throw badRequest('One of the chosen products does not exist.');
+  }
+
+  /**
+   * Adds product permissions to a freshly linked account. With no explicit
+   * choice, an account that already has products keeps them, and a character
+   * that promotes exactly one product gets that one. With several products
+   * nothing is guessed: the operator picks on the Accounts page.
+   */
+  private async allowProducts(accountId: string, personaId: string, productIds?: string[]): Promise<void> {
+    let ids = productIds;
+    if (!ids) {
+      if ((await this.ctx.prisma.productAccount.count({ where: { accountId } })) > 0) return;
+      const campaigns = await this.ctx.prisma.campaign.findMany({
+        where: { personaId, productId: { not: null }, status: { not: 'ARCHIVED' } },
+        select: { productId: true },
+        distinct: ['productId'],
+      });
+      ids = campaigns.length === 1 ? [campaigns[0]!.productId!] : [];
+    }
+    await this.ctx.prisma.productAccount.createMany({
+      data: ids.map((productId) => ({ productId, accountId })),
+      skipDuplicates: true,
+    });
   }
 
   async list(personaId: string): Promise<PublicAccount[]> {
     const accounts = await this.ctx.prisma.platformAccount.findMany({
       where: { personaId },
+      include: WITH_LINKS,
       orderBy: { createdAt: 'asc' },
     });
     return accounts.map((a) => this.sanitize(a));
@@ -98,7 +170,11 @@ export class AccountService {
    * blob that carries the persona and the PKCE verifier, so the callback
    * needs no server-side session and cannot be forged.
    */
-  async oauthStart(personaId: string, platform: string): Promise<{ url: string; redirectUri: string }> {
+  async oauthStart(
+    personaId: string,
+    platform: string,
+    productIds?: string[],
+  ): Promise<{ url: string; redirectUri: string }> {
     if (!isOAuthPlatform(platform)) {
       throw badRequest(
         `${platform} has no automatic connection. Add it as a manual-export account instead.`,
@@ -111,12 +187,14 @@ export class AccountService {
       );
     }
     await this.ctx.prisma.persona.findUniqueOrThrow({ where: { id: personaId } });
+    if (productIds) await this.assertProducts(productIds);
 
     const pkce = platform === 'X' ? createPkcePair() : undefined;
     const state: OAuthState = {
       personaId,
       platform,
       verifier: pkce?.verifier,
+      productIds,
       expiresAt: Date.now() + OAUTH_STATE_TTL_MS,
     };
     const redirectUri = this.redirectUri(platform);
@@ -190,7 +268,8 @@ export class AccountService {
           : null,
       },
     });
-    return this.sanitize(account);
+    await this.allowProducts(account.id, state.personaId, state.productIds);
+    return this.load(account.id);
   }
 
   /**
@@ -208,14 +287,27 @@ export class AccountService {
       accessToken?: string;
       refreshToken?: string;
       tokenExpiresAt?: Date;
+      productIds?: string[];
     },
   ): Promise<PublicAccount> {
-    const handle = input.handle.trim().replace(/^@/, '');
+    let handle = input.handle.trim().replace(/^@/, '');
     if (!handle) throw badRequest('Account handle is required.');
+    if (input.productIds) await this.assertProducts(input.productIds);
+    let profile: { externalId?: string; displayName?: string; profileUrl?: string } = input;
+    if (input.accessToken && isChannelPlatform(input.platform)) {
+      // Own channels have no OAuth step, so the credential is checked here.
+      const verified = await verifyChannel(input.platform, {
+        credential: input.accessToken.trim(),
+        channelId: input.externalId?.trim() || `@${handle}`,
+        fetchImpl: this.ctx.fetchImpl,
+      });
+      handle = verified.handle;
+      profile = verified;
+    }
     const tokenFields = input.accessToken
       ? {
           authStatus: 'CONNECTED' as const,
-          accessTokenEncrypted: this.ctx.crypto.encrypt(input.accessToken),
+          accessTokenEncrypted: this.ctx.crypto.encrypt(input.accessToken.trim()),
           refreshTokenEncrypted: input.refreshToken
             ? this.ctx.crypto.encrypt(input.refreshToken)
             : null,
@@ -224,9 +316,9 @@ export class AccountService {
         }
       : {};
     const shared = {
-      displayName: input.displayName,
-      profileUrl: input.profileUrl,
-      externalId: input.externalId,
+      displayName: profile.displayName,
+      profileUrl: profile.profileUrl,
+      externalId: profile.externalId,
       ...tokenFields,
     };
     const account = await this.ctx.prisma.platformAccount.upsert({
@@ -234,7 +326,8 @@ export class AccountService {
       update: shared,
       create: { personaId, platform: input.platform, handle, authStatus: 'MANUAL', ...shared },
     });
-    return this.sanitize(account);
+    await this.allowProducts(account.id, personaId, input.productIds);
+    return this.load(account.id);
   }
 
   async disconnect(personaId: string, accountId: string): Promise<void> {
@@ -244,11 +337,29 @@ export class AccountService {
     if (removed.count === 0) throw badRequest('Account not found for this persona.');
   }
 
-  /** The account a persona publishes to on a platform (connected ones first). */
-  async findForPublishing(personaId: string, platform: Platform): Promise<PlatformAccount | null> {
+  /**
+   * The account a campaign publishes to on a platform, or null for none.
+   * Only accounts its product is allowed to use count, so one product's post
+   * can never land on another product's channel. If the campaign picked
+   * accounts for this platform, only those count. Connected ones come first,
+   * then the oldest, so the choice does not move when a token refreshes.
+   */
+  async findForPublishing(
+    campaign: { id: string; personaId: string; productId: string | null },
+    platform: Platform,
+  ): Promise<PlatformAccount | null> {
+    const picked = await this.ctx.prisma.campaignAccount.findMany({
+      where: { campaignId: campaign.id, account: { platform } },
+      select: { accountId: true },
+    });
     const accounts = await this.ctx.prisma.platformAccount.findMany({
-      where: { personaId, platform },
-      orderBy: { updatedAt: 'desc' },
+      where: {
+        personaId: campaign.personaId,
+        platform,
+        ...(campaign.productId ? { products: { some: { productId: campaign.productId } } } : {}),
+        ...(picked.length > 0 ? { id: { in: picked.map((p) => p.accountId) } } : {}),
+      },
+      orderBy: { createdAt: 'asc' },
     });
     return accounts.find((a) => a.authStatus === 'CONNECTED') ?? accounts[0] ?? null;
   }

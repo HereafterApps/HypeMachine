@@ -28,13 +28,13 @@ apps/web (React+Vite)  ->  apps/api (Fastify/Prisma/jobs)  ->  apps/pipeline (Fa
 
 | Workspace | What it does |
 |---|---|
-| `apps/web` | React + Vite + TS control panel: dashboard, personas, campaigns, content queue, approvals, calendar, assets, analytics, settings |
+| `apps/web` | React + Vite + TS control panel: dashboard, products, personas, accounts, campaigns, content queue, approvals, calendar, assets, analytics, settings |
 | `apps/api` | Fastify API, services (orchestration), job system, single-user bearer auth |
 | `apps/pipeline` | Python/FastAPI: prompt builders, Claude structured outputs + deterministic stub provider, guardrail engine (section 2 checks incl. political policy), learning-insight generation |
 | `packages/core` | Shared enums, zod content schemas (reference), guardrail/analytics types, utilities |
 | `packages/db` | Prisma schema, migrations, client singleton, idempotent seed (Professor Steve + GuidedGenius) |
 | `packages/storage` | `StorageAdapter`: local-disk driver and S3 driver (AWS SDK loaded lazily). `keyFromUrl()` is the single gate that keeps file reads inside the storage root |
-| `packages/publishing` | `PublishingProvider` interface; YouTube, X and LinkedIn API providers; manual-export provider; OAuth helpers (authorize URL, PKCE, code exchange, refresh, profile) |
+| `packages/publishing` | `PublishingProvider` interface; YouTube, X, LinkedIn, Telegram and Discord channel providers; manual-export provider; OAuth helpers (authorize URL, PKCE, code exchange, refresh, profile) |
 | `packages/video` | `VideoPipeline`: voice, optional avatar, ffmpeg render with captions and disclosure label, thumbnail, subtitles |
 | `packages/notifications` | `Notifier` interface: Discord webhook, SES email (lazy dep), console fallback, fan-out composite |
 
@@ -64,7 +64,12 @@ apps/web (React+Vite)  ->  apps/api (Fastify/Prisma/jobs)  ->  apps/pipeline (Fa
   short video cannot be approved while its final video is still rendering.
   Rejections write `FAILED_HOOK` memories. Quick actions archive the draft
   and regenerate with an instruction.
-- **AccountService**: OAuth connect (the state parameter is an encrypted,
+- **ProductService**: what a campaign inherits from its product, and the
+  monthly budget check (sum of `JobLog.costUsd`) made before generating text
+  or rendering a video.
+- **AccountService**: picks the account a campaign posts to; only accounts its
+  product is allowed to use (`ProductAccount`), or that the campaign picked
+  (`CampaignAccount`), are considered. OAuth connect (the state parameter is an encrypted,
   expiring blob carrying the persona and the PKCE verifier, so the callback
   needs no session), manual token entry, and token refresh before use.
   Tokens are AES-256-GCM encrypted at rest and never appear in responses.
@@ -107,7 +112,7 @@ Every job logs to `JobLog` with duration, cost and the detail a retry needs.
 | Voice | Operating-system speech, or silent captions-only | ElevenLabs |
 | Avatar | Still image of the persona's face reference | HeyGen |
 | Render | ffmpeg (local) | - |
-| Publishing | Manual export bundles (text, video, thumbnail, subtitles, metadata) | YouTube Shorts, X posts and threads, LinkedIn text posts |
+| Publishing | Manual export bundles (text, video, thumbnail, subtitles, metadata) | YouTube Shorts, X posts and threads, LinkedIn text posts, own Telegram and Discord channels |
 | Metrics | Manual entry | YouTube and X |
 | Storage | Local disk | S3 |
 | Notifications | Console | Discord webhook, SES email |

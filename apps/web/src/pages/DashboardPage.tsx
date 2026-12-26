@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Raahil Kulshreshtha
 
 import { Link } from 'react-router-dom';
-import { api, type DashboardData, type JobLog, type QueueStatus } from '../api';
+import { api, type DashboardData, type JobLog, type ProductListItem, type QueueStatus } from '../api';
 import { InsightList, PostList, Stat } from '../components/AnalyticsView';
+import { ProductCard } from '../components/ProductCard';
 import { EmptyState, ErrorBox, Loading, PlatformBadge, useLoad } from '../components/util';
 import {
   formatCompact,
@@ -72,6 +73,8 @@ function QueueTable({ queue }: { queue: QueueStatus | null }) {
 /** Dashboard (product-plan section 6.2): what is the influence factory doing right now? */
 export function DashboardPage() {
   const { data, error, loading, reload } = useLoad(() => api.get<DashboardData>('/dashboard'));
+  const products = useLoad(() => api.get<ProductListItem[]>('/products'));
+  const active = products.data?.filter((product) => product.status === 'ACTIVE') ?? [];
 
   return (
     <>
@@ -80,12 +83,29 @@ export function DashboardPage() {
           <h1>Dashboard</h1>
           <p className="page-sub">What your personas are doing right now, and what needs you.</p>
         </div>
-        <button type="button" className="secondary" onClick={reload} disabled={loading}>
+        <button type="button" className="secondary" 
+          onClick={() => {
+            reload();
+            products.refresh();
+          }}
+          disabled={loading}>
           Refresh
         </button>
       </div>
-      <ErrorBox message={error} />
+      <ErrorBox message={error ?? products.error} />
       {loading && !data && <Loading />}
+      {active.length > 0 && (
+        <>
+          <h2>
+            <Link to="/products">Products</Link>
+          </h2>
+          <div className="grid" style={{ marginBottom: 20 }}>
+            {active.map((product) => (
+              <ProductCard key={product.id} product={product} />
+            ))}
+          </div>
+        </>
+      )}
       {data && <DashboardBody data={data} />}
     </>
   );
@@ -100,7 +120,8 @@ function DashboardBody({ data }: { data: DashboardData }) {
     <>
       {nothingYet && (
         <EmptyState title="Nothing is running yet">
-          Start with three steps: <Link to="/personas/new">create a persona</Link>, then{' '}
+          Start with four steps: <Link to="/products/new">add a product</Link>,{' '}
+          <Link to="/personas/new">create a persona</Link>, then{' '}
           <Link to="/campaigns/new">create a campaign</Link> for it, then generate a first draft from the
           campaign page and approve it here.
         </EmptyState>

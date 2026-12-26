@@ -2,6 +2,7 @@
 
 import { PLATFORMS, type Platform } from '@hype/core';
 import type { StorageAdapter } from '@hype/storage';
+import { DiscordChannelProvider, TelegramProvider } from './channels.js';
 import { LinkedInProvider } from './linkedin.js';
 import { ManualExportProvider } from './manual-export.js';
 import {
@@ -36,6 +37,8 @@ export class PublishingRegistry {
       new YouTubeProvider({ fetchImpl }),
       new XProvider({ fetchImpl }),
       new LinkedInProvider({ fetchImpl, apiVersion: options.linkedInApiVersion }),
+      new TelegramProvider({ fetchImpl }),
+      new DiscordChannelProvider({ fetchImpl }),
     ];
     // Deliberately manual-only platforms (see slots.ts).
     const manualOnlyProviders: PublishingProvider[] = [

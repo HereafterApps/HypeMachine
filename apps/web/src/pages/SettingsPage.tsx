@@ -181,8 +181,8 @@ function ProviderHealthCard({ health }: { health: ProviderHealth }) {
           </table>
         </div>
         <p className="note">
-          Accounts are connected per persona, on the persona's Accounts tab. A platform that is not configured
-          can still be used by pasting an access token there.
+          Link accounts on the <Link to="/accounts">Accounts page</Link>. A platform that is not configured can still
+          be used by pasting an access token there.
         </p>
       </div>
     </>

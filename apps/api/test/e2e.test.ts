@@ -234,6 +234,12 @@ const fakeFetch: typeof fetch = async (input, init) => {
       items: [{ id: 'yt-video-1', statistics: { viewCount: '900', likeCount: '40', commentCount: '3' } }],
     });
   }
+  if (url.includes('api.telegram.org') && url.endsWith('/getChat')) {
+    return json({ ok: true, result: { id: -100123, type: 'channel', title: 'E2E News', username: 'e2e_news' } });
+  }
+  if (url.includes('api.telegram.org') && url.endsWith('/sendMessage')) {
+    return json({ ok: true, result: { message_id: 55, chat: { id: -100123, username: 'e2e_news' } } });
+  }
   return json({ error: `unexpected fake fetch: ${method} ${url}` }, 500);
 };
 
@@ -242,7 +248,7 @@ let campaignId: string;
 let videoContentId: string;
 
 async function api(
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   url: string,
   body?: unknown,
 ) {
@@ -318,6 +324,7 @@ async function removeE2eData(): Promise<void> {
     },
   });
   await ctx.prisma.persona.deleteMany({ where: { id: { in: personaIds } } });
+  await ctx.prisma.product.deleteMany({ where: { slug: { startsWith: 'e2e-' } } });
 }
 
 afterAll(async () => {
@@ -1055,6 +1062,189 @@ describe('platform accounts and automatic publishing (build-spec M3, fake platfo
     } finally {
       ctx.publishing = original;
     }
+  });
+});
+
+describe('products: campaigns, account permissions, budget, countdown, waitlist', () => {
+  let productA: string;
+  let productB: string;
+  let persona: string;
+  let campaignA: string;
+  let campaignB: string;
+  let accountId: string;
+
+  const newDraft = async (campaign: string, extra: object = {}) => {
+    const { status, body } = await api('POST', `/generation/run/${campaign}`, {
+      platform: 'TELEGRAM', contentType: 'TEXT_POST', ...extra,
+    });
+    expect(status, JSON.stringify(body)).toBe(201);
+    return body.content;
+  };
+
+  it('creates two products with a campaign each; campaigns inherit product facts and limits', async () => {
+    const a = await api('POST', '/products', {
+      name: 'E2E Alpha', description: 'Alpha helps people plan.', url: 'https://alpha.example',
+      brandVoice: 'calm and dry', facts: ['Alpha has a free plan.'], bannedClaims: ['alpha cures boredom'],
+    });
+    expect(a.status, JSON.stringify(a.body)).toBe(201);
+    productA = a.body.id;
+    productB = (await api('POST', '/products', { name: 'E2E Beta' })).body.id;
+    expect((await api('POST', '/products', { name: 'E2E Alpha' })).status).toBe(409);
+    expect((await api('POST', '/products', { name: 'E2E Bad', url: 'javascript:alert(1)' })).status).toBe(400);
+    expect((await api('POST', '/products', { name: 'E2E Bad', monthlyBudgetUsd: 0 })).status).toBe(400);
+
+    persona = (await api('POST', '/personas', { name: 'E2E Host', disclosureText: 'I am an AI character.' })).body.id;
+    const make = (name: string, productId: string) =>
+      api('POST', '/campaigns', { personaId: persona, productId, name, campaignType: 'PRODUCT_HYPE', formats: ['EXPLAINER', 'CHARACTER_SHOW'] });
+    const first = await make('Alpha launch', productA);
+    expect(first.status, JSON.stringify(first.body)).toBe(201);
+    campaignA = first.body.id;
+    campaignB = (await make('Beta launch', productB)).body.id;
+
+    const draft = await newDraft(campaignA);
+    for (const text of ['E2E Alpha', 'calm and dry', 'Alpha has a free plan.', 'alpha cures boredom']) {
+      expect(draft.generationPrompt).toContain(text);
+    }
+    const edited = await api('PATCH', `/content/${draft.id}`, { bodyText: 'Alpha cures boredom.' });
+    expect(edited.body.status).toBe('NEEDS_EDIT');
+  });
+
+  it('takes turns between the campaign formats and numbers episodes', async () => {
+    const second = await newDraft(campaignA);
+    const third = await newDraft(campaignA);
+    expect([second.format, third.format]).toEqual(['CHARACTER_SHOW', 'EXPLAINER']);
+    expect(second.generationPrompt).toContain('This is episode 1.');
+  });
+
+  it('another character cannot push the same product at the same time (section 2.4)', async () => {
+    const other = (await api('POST', '/personas', { name: 'E2E Rival', disclosureText: 'AI character.' })).body.id;
+    const clash = await api('POST', '/campaigns', { personaId: other, productId: productA, name: 'Alpha echo' });
+    expect(clash.status).toBe(409);
+  });
+
+  it('posts only through accounts the product may use', async () => {
+    const token = '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    const linked = await api('POST', `/personas/${persona}/accounts`, {
+      platform: 'TELEGRAM', handle: '@e2e_news', accessToken: token, productIds: [productA],
+    });
+    expect(linked.status, JSON.stringify(linked.body)).toBe(201);
+    expect(JSON.stringify(linked.body)).not.toContain(token);
+    expect(linked.body).toMatchObject({ authStatus: 'CONNECTED', externalId: '-100123', products: [{ id: productA }] });
+    accountId = linked.body.id;
+
+    // Product B is not allowed: approving exports instead of posting.
+    const forB = await newDraft(campaignB);
+    expect((await api('GET', `/content/${forB.id}/destination`)).body).toMatchObject({ account: null, accountNotAllowed: true });
+    const before = platformCalls.length;
+    await api('POST', `/approvals/${forB.id}/approve`, {});
+    expect((await api('GET', `/content/${forB.id}`)).body.publishedPost.platform).toBe('MANUAL_EXPORT');
+    expect(platformCalls.length).toBe(before);
+
+    // Product A is allowed: approving posts, with the AI disclosure.
+    const forA = await newDraft(campaignA);
+    await api('POST', `/approvals/${forA.id}/approve`, {});
+    const live = (await api('GET', `/content/${forA.id}`)).body;
+    expect(live.publishedPost).toMatchObject({ platform: 'TELEGRAM', accountId, platformUrl: 'https://t.me/e2e_news/55' });
+    expect(JSON.parse(platformCalls.at(-1)!.body!).text).toContain('I am an AI character.');
+  });
+
+  it('sharing an account is an explicit switch, and picking one for a campaign grants it', async () => {
+    const shared = await api('PUT', `/accounts/${accountId}/products`, { productIds: [productA, productB] });
+    expect(shared.body.products).toHaveLength(2);
+    await api('PUT', `/accounts/${accountId}/products`, { productIds: [productA] });
+    const picked = await api('PATCH', `/campaigns/${campaignB}`, { accountIds: [accountId] });
+    expect(picked.status, JSON.stringify(picked.body)).toBe(200);
+    const listed = (await api('GET', '/accounts')).body.find((a: { id: string }) => a.id === accountId);
+    expect(listed.products).toHaveLength(2);
+    expect((await api('PATCH', `/campaigns/${campaignId}`, { accountIds: [accountId] })).status).toBe(400);
+  });
+
+  it('stops generating when the monthly budget is used up', async () => {
+    await api('PATCH', `/products/${productB}`, { monthlyBudgetUsd: 1 });
+    await ctx.prisma.jobLog.create({
+      data: { jobName: 'GenerateContentJob', campaignId: campaignB, status: 'SUCCEEDED', costUsd: 1.25 },
+    });
+    const blocked = await api('POST', `/generation/run/${campaignB}`, { platform: 'X', contentType: 'TEXT_POST' });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error).toMatch(/monthly budget/);
+    const listed = (await api('GET', '/products')).body.find((p: { id: string }) => p.id === productB);
+    expect(listed.spentThisMonthUsd).toBe(1.25);
+
+    // The scheduler skips it quietly and keeps the schedule on.
+    const schedule = (await api('POST', `/campaigns/${campaignB}/schedules`, {
+      platform: 'X', contentType: 'TEXT_POST', intervalMinutes: 60,
+    })).body;
+    const count = () => ctx.prisma.generatedContent.count({ where: { campaignId: campaignB } });
+    const before = await count();
+    await jobs.tick();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await count()).toBe(before);
+    expect((await ctx.prisma.contentSchedule.findUniqueOrThrow({ where: { id: schedule.id } })).isActive).toBe(true);
+  });
+
+  it('a paused product blocks generation', async () => {
+    await api('PATCH', `/products/${productA}`, { status: 'PAUSED' });
+    expect((await api('POST', `/generation/run/${campaignA}`, { platform: 'X', contentType: 'TEXT_POST' })).status).toBe(409);
+    await api('PATCH', `/products/${productA}`, { status: 'ACTIVE' });
+  });
+
+  it('plans a launch countdown as dated drafts and refuses to post a late one', async () => {
+    const launchAt = new Date(Date.now() + 5 * 86_400_000);
+    const plan = await api('POST', `/campaigns/${campaignA}/countdown`, {
+      launchAt, daysBefore: [7, 3, 0], targets: [{ platform: 'TELEGRAM', contentType: 'TEXT_POST' }],
+    });
+    expect(plan.status, JSON.stringify(plan.body)).toBe(202);
+    expect(plan.body).toEqual({ drafts: 2, skippedDays: [7] });
+    const load = () =>
+      ctx.prisma.generatedContent.findMany({
+        where: { campaignId: campaignA, format: { in: ['TEASER', 'LAUNCH'] } }, orderBy: { scheduledFor: 'asc' },
+      });
+    for (let i = 0; i < 50 && (await load()).length < 2; i++) await new Promise((r) => setTimeout(r, 200));
+    const drafts = await load();
+    expect(drafts.map((d) => d.format)).toEqual(['TEASER', 'LAUNCH']);
+    expect(drafts.every((d) => ['PENDING_APPROVAL', 'NEEDS_EDIT'].includes(d.status))).toBe(true);
+    expect(drafts[0]!.scheduledFor!.getTime()).toBe(launchAt.getTime() - 3 * 86_400_000);
+    expect(drafts[0]!.generationPrompt).toContain('exactly 3 day(s) left');
+
+    await ctx.prisma.generatedContent.update({
+      where: { id: drafts[0]!.id }, data: { status: 'PENDING_APPROVAL', scheduledFor: new Date(Date.now() - 86_400_000) },
+    });
+    const late = await api('POST', `/approvals/${drafts[0]!.id}/approve`, {});
+    expect(late.status).toBe(409);
+    expect(late.body.error).toMatch(/missed its day/);
+  });
+
+  it('collects waitlist sign-ups only when switched on and with consent', async () => {
+    const visit = (method: 'GET' | 'POST', form?: Record<string, string>) =>
+      app.inject({
+        method, url: '/w/e2e-alpha',
+        ...(form ? { payload: new URLSearchParams(form).toString(), headers: { 'content-type': 'application/x-www-form-urlencoded' } } : {}),
+      });
+    expect((await visit('GET')).statusCode).toBe(404);
+    await api('PATCH', `/products/${productA}`, { waitlistEnabled: true, waitlistHeadline: '<b>Soon</b>' });
+    const page = await visit('GET');
+    expect(page.statusCode).toBe(200);
+    expect(page.body).not.toContain('<b>Soon</b>');
+
+    expect((await visit('POST', { email: 'a@example.com' })).statusCode).toBe(400);
+    expect((await visit('POST', { email: 'nope', consent: 'yes' })).statusCode).toBe(400);
+    expect((await visit('POST', { email: 'A@Example.com', consent: 'yes' })).statusCode).toBe(200);
+    expect((await visit('POST', { email: 'a@example.com', consent: 'yes' })).statusCode).toBe(200);
+    expect((await visit('POST', { email: 'bot@example.com', consent: 'yes', website: 'x' })).statusCode).toBe(200);
+    const signups = (await api('GET', `/products/${productA}/signups`)).body;
+    expect(signups.map((s: { email: string }) => s.email)).toEqual(['a@example.com']);
+    expect((await app.inject({ method: 'GET', url: `/products/${productA}/signups.csv` })).statusCode).toBe(401);
+    expect((await api('DELETE', `/products/${productA}/signups/${signups[0].id}`)).body.deleted).toBe(true);
+    for (let i = 0; i < 12; i++) await visit('POST', { email: 'x', consent: 'yes' });
+    expect((await visit('POST', { email: 'b@example.com', consent: 'yes' })).statusCode).toBe(429);
+  });
+
+  it('filters approvals, content and analytics by product', async () => {
+    const approvals = (await api('GET', `/approvals?productId=${productA}`)).body;
+    expect(approvals.length).toBeGreaterThan(0);
+    expect(approvals.every((i: { campaign: { product: { id: string } } }) => i.campaign.product.id === productA)).toBe(true);
+    expect((await api('GET', `/analytics/overview?productId=${productA}`)).body.totals.posts).toBe(1);
+    expect((await api('GET', `/content?productId=${productB}`)).body.length).toBeGreaterThan(0);
   });
 });
 

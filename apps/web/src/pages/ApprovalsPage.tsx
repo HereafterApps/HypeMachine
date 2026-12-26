@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Raahil Kulshreshtha
 
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, type ContentItem } from '../api';
+import { ProductFilter } from '../components/ProductFilter';
 import { ContentCard } from '../components/ContentCard';
 import type { ActionOutcome } from '../components/ContentActions';
 import { isVideoPending } from '../components/VideoPanel';
@@ -10,7 +11,12 @@ import { EmptyState, ErrorBox, Flash, Loading, useLoad, usePolling, type FlashMe
 
 /** Build-spec section 5 Screen 3: the core screen. Nothing publishes until Approved. */
 export function ApprovalsPage() {
-  const { data: items, error, loading, reload, refresh } = useLoad(() => api.get<ContentItem[]>('/approvals'));
+  const [params, setParams] = useSearchParams();
+  const productId = params.get('productId') ?? '';
+  const { data: items, error, loading, reload, refresh } = useLoad(
+    () => api.get<ContentItem[]>(`/approvals${productId ? `?productId=${encodeURIComponent(productId)}` : ''}`),
+    [productId],
+  );
   const [flash, setFlash] = useState<FlashMessage | null>(null);
 
   // Keep render progress moving without the operator pressing Refresh.
@@ -38,6 +44,13 @@ export function ApprovalsPage() {
         </button>
       </div>
 
+      <div className="card filters">
+        <ProductFilter
+          value={productId}
+          onChange={(value) => setParams(value ? { productId: value } : {}, { replace: true })}
+        />
+      </div>
+
       {items && items.length > 0 && (
         <div className="row summary-row">
           <span className="badge status-PENDING_APPROVAL">{ready} ready for review</span>
@@ -49,7 +62,7 @@ export function ApprovalsPage() {
       <ErrorBox message={error} />
       {loading && !items && <Loading />}
       {items?.length === 0 && (
-        <EmptyState title="The approval queue is clear">
+        <EmptyState title={productId ? 'Nothing is waiting for this product' : 'The approval queue is clear'}>
           New drafts appear here as soon as they are generated. To get one now, open a{' '}
           <Link to="/campaigns">campaign</Link> and use Generate Now, or check the{' '}
           <Link to="/calendar">calendar</Link> for the next scheduled generation.

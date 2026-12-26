@@ -104,12 +104,25 @@ export async function seed(): Promise<{ owner: User; steve: Persona; campaign: C
     }
   }
 
+  const product = await prisma.product.upsert({
+    where: { slug: 'guidedgenius' },
+    update: {},
+    create: {
+      name: 'GuidedGenius',
+      slug: 'guidedgenius',
+      description:
+        'An AI tutoring app that talks students through problems: asks, explains, adjusts, and never makes the child feel stupid.',
+      url: 'https://guidedgenius.com',
+      targetAudience: 'parents, students, teachers, edtech users',
+    },
+  });
+
   for (const account of [
     { platform: 'YOUTUBE', handle: 'professorsteve' },
     { platform: 'X', handle: 'profsteve' },
     { platform: 'MANUAL_EXPORT', handle: 'manual' },
   ] as const) {
-    await prisma.platformAccount.upsert({
+    const { id: accountId } = await prisma.platformAccount.upsert({
       where: {
         personaId_platform_handle: {
           personaId: steve.id,
@@ -125,6 +138,12 @@ export async function seed(): Promise<{ owner: User; steve: Persona; campaign: C
         authStatus: 'MANUAL',
       },
     });
+    // An account may only post for products it is linked to.
+    await prisma.productAccount.upsert({
+      where: { productId_accountId: { productId: product.id, accountId } },
+      update: {},
+      create: { productId: product.id, accountId },
+    });
   }
 
   const campaign = await prisma.campaign.upsert({
@@ -133,9 +152,11 @@ export async function seed(): Promise<{ owner: User; steve: Persona; campaign: C
       campaignType: 'PRODUCT_HYPE',
       subject: 'GuidedGenius',
       optimizationTarget: 'REACH',
+      productId: product.id,
     },
     create: {
       personaId: steve.id,
+      productId: product.id,
       name: 'GuidedGenius',
       slug: 'guidedgenius',
       status: 'ACTIVE',
@@ -144,11 +165,6 @@ export async function seed(): Promise<{ owner: User; steve: Persona; campaign: C
       optimizationTarget: 'REACH',
       objective:
         'Get views and engagement while making GuidedGenius feel useful, smart, and worth trying.',
-      targetAudience: 'parents, students, teachers, edtech users',
-      productName: 'GuidedGenius',
-      productDescription:
-        'An AI tutoring app that talks students through problems: asks, explains, adjusts, and never makes the child feel stupid.',
-      productUrl: 'https://guidedgenius.com',
       directnessLevel: 'CASUAL',
       plugFrequency: 'CUSTOM_PERCENTAGE',
       plugPercentage: 60,

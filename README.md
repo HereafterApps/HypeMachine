@@ -12,6 +12,9 @@ Persona -> Campaign -> Generate -> Guardrails -> (Video) -> Approve -> Publish -
 
 ## What works
 
+- **Products** - facts, brand voice, bans and a monthly AI budget shared by a
+  product's campaigns; accounts are linked once and allowed per product;
+  launch countdowns; a waitlist sign-up page per product.
 - **Personas and campaigns** - setup wizards with starter templates, assets
   (uploads), memory, platform accounts, guardrail configs, schedules.
 - **Content generation** - short-video plans, text posts, threads, replies via
@@ -32,7 +35,7 @@ Persona -> Campaign -> Generate -> Guardrails -> (Video) -> Approve -> Publish -
   schedule; email, Discord and console notifications.
 - **Publishing** - YouTube Shorts (with the platform's synthetic-media flag),
   X posts and threads, LinkedIn text posts through connected accounts
-  (OAuth); manual-export bundles for everything else and as the fallback.
+  (OAuth), own Telegram and Discord channels; manual-export bundles for everything else and as the fallback.
   Encrypted platform tokens with automatic refresh.
 - **Scheduling** - cron/interval content schedules, quiet hours, daily caps,
   approval-backlog limits, scheduled publishing. Runs on Redis + BullMQ, or

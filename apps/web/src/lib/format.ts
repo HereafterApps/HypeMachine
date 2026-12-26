@@ -14,6 +14,7 @@ const PLATFORM_LABELS: Record<string, string> = {
   LINKEDIN: 'LinkedIn',
   WHATSAPP: 'WhatsApp',
   DISCORD: 'Discord',
+  TELEGRAM: 'Telegram',
   MANUAL_EXPORT: 'Manual export',
 };
 
@@ -22,6 +23,7 @@ const SPECIAL_LABELS: Record<string, string> = {
   WHATSAPP_MESSAGE: 'WhatsApp message',
   HARD_CTA: 'Hard CTA',
   FAQ: 'FAQ',
+  QA: 'Q and A',
   BROLL: 'B-roll',
   DRAFT_GENERATED: 'Draft',
   CTA: 'CTA',

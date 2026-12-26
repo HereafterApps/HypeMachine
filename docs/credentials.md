@@ -51,8 +51,8 @@ Built from `API_PUBLIC_URL`; the Settings page shows the exact values.
 
 ## Where platform tokens live
 
-Access and refresh tokens obtained through OAuth (or pasted on a persona's
-Accounts tab) are stored in the `PlatformAccount` table, encrypted with
+Access and refresh tokens obtained through OAuth (or pasted on the Accounts
+page), Telegram bot tokens and Discord channel webhook URLs are stored in the `PlatformAccount` table, encrypted with
 AES-256-GCM using `TOKEN_ENCRYPTION_KEY`. Changing that key makes existing
 stored tokens unreadable: accounts must then be reconnected.
 

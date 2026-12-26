@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, type Campaign, type CampaignTemplate, type PersonaListItem, type Templates } from '../api';
+import { api, type Campaign, type CampaignTemplate, type PersonaListItem, type ProductListItem, type PublicAccount, type Templates } from '../api';
 import {
   BasicsFields,
   EMPTY_CAMPAIGN_FORM,
@@ -56,6 +56,17 @@ type StepKey = (typeof STEPS)[number]['key'];
 const oneOf = (value: string | undefined, allowed: readonly string[], fallback: string) =>
   value && allowed.includes(value) ? value : fallback;
 
+/** Fields a template fills with facts about its own example product. */
+const NO_PRODUCT_TEXT = {
+  subject: '',
+  targetAudience: '',
+  productName: '',
+  productDescription: '',
+  productUrl: '',
+  mainMessage: '',
+  productLine: '',
+} as const;
+
 /** The API reports a duplicate name as a raw database error; say it plainly instead. */
 function friendlyCreateError(message: string): string {
   return /unique constraint/i.test(message)
@@ -83,10 +94,19 @@ export function NewCampaignPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const personas = useLoad(() => api.get<PersonaListItem[]>('/personas'));
+  const products = useLoad(() => api.get<ProductListItem[]>('/products'));
   const templates = useLoad(() => api.get<Templates>('/templates'));
 
   const [step, setStep] = useState<StepKey>('basics');
-  const [form, setForm] = useState<CampaignForm>({ ...EMPTY_CAMPAIGN_FORM, personaId: params.get('personaId') ?? '' });
+  const [form, setForm] = useState<CampaignForm>({ 
+    ...EMPTY_CAMPAIGN_FORM,
+    personaId: params.get('personaId') ?? '',
+    productId: params.get('productId') ?? '',
+  });
+  const accounts = useLoad<PublicAccount[] | null>(
+    () => (form.personaId ? api.get<PublicAccount[]>(`/personas/${form.personaId}/accounts`) : Promise.resolve(null)),
+    [form.personaId],
+  );
   const [guardrails, setGuardrails] = useState<GuardrailForm>(EMPTY_GUARDRAIL_FORM);
   const [sources, setSources] = useState<SourceDraft[]>([]);
   const [schedules, setSchedules] = useState<ScheduleDraft[]>([]);
@@ -103,7 +123,16 @@ export function NewCampaignPage() {
   const sourceDraftDirty = Boolean(
     sourceDraft.title.trim() || sourceDraft.content.trim() || sourceDraft.url.trim() || sourceDraft.fileUrl,
   );
-  const patch = (changes: Partial<CampaignForm>) => setForm((current) => ({ ...current, ...changes }));
+  /** Without this, a template's example product would override the chosen one. */
+  const templateFits = (template: CampaignTemplate | undefined, productId: string) =>
+    !template?.values.productName ||
+    !productId ||
+    products.data?.find((product) => product.id === productId)?.name === template.values.productName;
+  const patch = (changes: Partial<CampaignForm>) => {
+    const template = templates.data?.campaigns.find((t) => t.key === templateKey);
+    const clear = changes.productId !== undefined && !templateFits(template, changes.productId);
+    setForm((current) => ({ ...current, ...(clear ? NO_PRODUCT_TEXT : {}), ...changes }));
+  };
 
   const applyTemplate = (template: CampaignTemplate | undefined) => {
     setTemplateKey(template?.key ?? '');
@@ -126,6 +155,7 @@ export function NewCampaignPage() {
       mainMessage: values.mainMessage,
       productLine: values.productLine,
       optimizationTarget: oneOf(values.optimizationTarget, OPTIMIZATION_TARGETS, 'REACH'),
+      ...(templateFits(template, current.productId) ? {} : NO_PRODUCT_TEXT),
     }));
     setGuardrails((current) => ({
       ...current,
@@ -379,7 +409,20 @@ export function NewCampaignPage() {
                 There is no persona yet, and a campaign needs one. <Link to="/personas/new">Create a persona first</Link>.
               </div>
             )}
-            <BasicsFields form={form} onChange={patch} personas={personas.data ?? []} />
+            <ErrorBox message={products.error ?? accounts.error} />
+            {products.data?.length === 0 && (
+              <div className="infobox">
+                No product yet. <Link to="/products/new">Add one</Link> to reuse its facts, budget and accounts in every
+                campaign.
+              </div>
+            )}
+            <BasicsFields
+              form={form}
+              onChange={patch}
+              personas={personas.data ?? []}
+              products={products.data ?? []}
+              accounts={accounts.loading ? undefined : (accounts.data ?? undefined)}
+            />
           </>
         )}
 

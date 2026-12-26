@@ -20,6 +20,9 @@ export interface JobDispatcher {
     campaignId: string;
     platform: import('@hype/db').Platform;
     contentType: import('@hype/db').ContentType;
+    format?: import('@hype/db').ContentFormat;
+    scheduledFor?: Date;
+    launchAt?: Date;
   }): Promise<void>;
   queueStatus(): Promise<{
     driver: string;

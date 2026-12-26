@@ -112,11 +112,32 @@ Without any setup, approved content is written to an export bundle under
      (confidential client), read and write permission.
    - LinkedIn: app with the "Share on LinkedIn" product.
 2. Put the client id and secret in `.env` and restart the API.
-3. On the persona's Accounts tab, press Connect and approve access.
+3. On the Accounts page, press Connect and approve access, then tick the
+   products that may post to the account.
+
+Telegram and Discord need no OAuth app, only a channel you own:
+
+- Telegram: create a bot with @BotFather, add it to your channel as an admin,
+  and paste the bot token and the channel name on the Accounts page.
+- Discord: channel settings, Integrations, create a webhook, paste its URL.
+  This is separate from `DISCORD_WEBHOOK_URL`, which only sends you alerts.
+
+Neither reports view counts, so enter those by hand.
 
 Instagram, TikTok, Facebook, Threads and WhatsApp always use manual export:
 automated posting there risks account bans, and WhatsApp is opted-in
 broadcast only.
+
+## Waitlist page
+
+Each product can show a sign-up page at `<API_PUBLIC_URL>/w/<product>`. It is
+off by default and only reachable by others once the API is hosted.
+
+## Upgrading an existing database
+
+Back up first (`pg_dump -Fc`), then run `pnpm db:deploy`. The products
+migration makes one product per product name found on existing campaigns and
+clears campaign values that are identical, so they are inherited instead.
 
 ## Production notes
 

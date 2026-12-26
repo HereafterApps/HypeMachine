@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from .schemas import ChecklistItem, GuardrailPolicy, GuardrailResult
 
-PLATFORM_TEXT_LIMITS: dict[str, int] = {"X": 280}
+PLATFORM_TEXT_LIMITS: dict[str, int] = {"X": 280, "DISCORD": 2000, "TELEGRAM": 4096}
 
 DIRECTNESS_RANK = {"VERY_SUBTLE": 0, "SUBTLE": 1, "CASUAL": 2, "DIRECT": 3, "HARD_CTA": 4}
 PLUG_RANK = {"NONE": -1, "SUBTLE": 1, "CASUAL": 2, "DIRECT": 3}

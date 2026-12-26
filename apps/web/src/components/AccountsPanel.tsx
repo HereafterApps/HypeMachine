@@ -1,31 +1,42 @@
 // Copyright (c) 2026 Raahil Kulshreshtha
 
-import { useState } from 'react';
-import { api, type OAuthPlatformInfo, type PublicAccount } from '../api';
-import { MANUAL_ONLY_PLATFORMS, OAUTH_PLATFORMS } from '../lib/enums';
+import { useState, type ReactNode } from 'react';
+import { api, type OAuthPlatformInfo, type ProductListItem, type PublicAccount } from '../api';
+import { CHANNEL_PLATFORMS, MANUAL_ONLY_PLATFORMS, OAUTH_PLATFORMS } from '../lib/enums';
 import { formatDateTime, formatHandle, fromLocalInput, isHttpUrl, label, platformLabel } from '../lib/format';
 import { ConfirmButton } from './ConfirmButton';
-import { Field } from './Field';
+import { Check, Field } from './Field';
 import { ErrorBox, Loading, useAction, useLoad } from './util';
 
 /** One saved account: status, expiry, last error, disconnect. Token values are never shown. */
-function AccountRow({
+export function AccountRow({
   account,
-  personaId,
+  products,
+  showOwner,
   onChanged,
 }: {
   account: PublicAccount;
-  personaId: string;
+  products: ProductListItem[];
+  /** Name the platform and persona too, for lists that mix them. */
+  showOwner?: boolean;
   onChanged: () => void;
 }) {
   const action = useAction();
+  const allowed = account.products.map((product) => product.id);
+  const setAllowed = async (productId: string, on: boolean) => {
+    const productIds = on ? [...allowed, productId] : allowed.filter((id) => id !== productId);
+    const result = await action.run(() => api.put<PublicAccount>(`/accounts/${account.id}/products`, { productIds }));
+    if (result.ok) onChanged();
+  };
   const expires = account.tokenExpiresAt ? new Date(account.tokenExpiresAt) : null;
   const expired = expires != null && expires.getTime() < Date.now();
 
   return (
     <div className="account-row">
       <div className="row">
+        {showOwner && <span className="badge platform">{platformLabel(account.platform)}</span>}
         <strong>{formatHandle(account.handle)}</strong>
+        {showOwner && <span className="small">{account.personaName}</span>}
         {account.displayName && <span className="muted small">{account.displayName}</span>}
         <span className={`badge auth-${account.authStatus}`}>{label(account.authStatus)}</span>
         {isHttpUrl(account.profileUrl) && (
@@ -41,7 +52,7 @@ function AccountRow({
           disabled={action.busy}
           onConfirm={async () => {
             const result = await action.run(() =>
-              api.del<{ deleted: boolean }>(`/personas/${personaId}/accounts/${account.id}`),
+              api.del<{ deleted: boolean }>(`/personas/${account.personaId}/accounts/${account.id}`),
             );
             if (result.ok) onChanged();
           }}
@@ -66,6 +77,23 @@ function AccountRow({
           This connection has expired. Reconnect the account to resume automatic publishing; until then,
           approved content for it is exported for manual upload.
         </div>
+      )}
+      {products.length > 0 && (
+        <fieldset className="check-group">
+          <legend>Products that may post here</legend>
+          {products
+            .filter((product) => product.status !== 'ARCHIVED' || allowed.includes(product.id))
+            .map((product) => (
+              <Check
+                key={product.id}
+                checked={allowed.includes(product.id)}
+                disabled={action.busy}
+                onChange={(on) => void setAllowed(product.id, on)}
+              >
+                {product.name}
+              </Check>
+            ))}
+        </fieldset>
       )}
       {account.lastError && <div className="errbox">Last error: {account.lastError}</div>}
       <ErrorBox message={action.error} />
@@ -165,12 +193,83 @@ function TokenForm({
   );
 }
 
+/** Your own Telegram channel (bot token) or Discord channel (webhook). */
+function ChannelPlatformCard({
+  platform,
+  personaId,
+  children,
+  onChanged,
+}: {
+  platform: (typeof CHANNEL_PLATFORMS)[number];
+  personaId: string;
+  children: ReactNode;
+  onChanged: () => void;
+}) {
+  const action = useAction();
+  const [handle, setHandle] = useState('');
+  const [secret, setSecret] = useState('');
+  const telegram = platform === 'TELEGRAM';
+  const name = platformLabel(platform);
+
+  const save = async () => {
+    const result = await action.run(() =>
+      api.post<PublicAccount>(`/personas/${personaId}/accounts`, {
+        platform,
+        // Discord names the webhook itself; the API replaces this placeholder with it.
+        handle: telegram ? handle.trim() : 'discord',
+        accessToken: secret.trim(),
+      }),
+    );
+    if (result.ok) {
+      setHandle('');
+      setSecret('');
+      onChanged();
+    }
+  };
+
+  return (
+    <div className="card stack">
+      <div className="card-title" style={{ margin: 0 }}>
+        {name} channel
+      </div>
+      <p className="note" style={{ margin: 0 }}>
+        {telegram
+          ? 'Make a bot with @BotFather, add it to your channel as an admin, then paste its token here.'
+          : 'In your Discord channel settings, open Integrations, create a webhook and paste its address here.'}{' '}
+        Only link a channel you own.
+      </p>
+      <div className="form-row">
+        {telegram && (
+          <Field label="Channel" required style={{ flex: 1 }}>
+            <input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@mychannel" />
+          </Field>
+        )}
+        <Field label={telegram ? 'Bot token' : 'Webhook address'} required style={{ flex: 2 }}>
+          <input type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} />
+        </Field>
+      </div>
+      <ErrorBox message={action.error} />
+      <div>
+        <button
+          type="button"
+          disabled={action.busy || !secret.trim() || (telegram && !handle.trim())}
+          onClick={save}
+        >
+          {action.busy ? 'Checking...' : `Link ${name} channel`}
+        </button>
+      </div>
+      {children}
+    </div>
+  );
+}
+
 /** A platform with a real publishing API: OAuth connect or pasted token. */
 function OAuthPlatformCard({
   platform,
   info,
   accounts,
   personaId,
+  children,
   onChanged,
 }: {
   platform: string;
@@ -178,6 +277,8 @@ function OAuthPlatformCard({
   info: OAuthPlatformInfo | undefined;
   accounts: PublicAccount[];
   personaId: string;
+  /** The rows of the accounts linked already. */
+  children: ReactNode;
   onChanged: () => void;
 }) {
   const action = useAction();
@@ -267,9 +368,7 @@ function OAuthPlatformCard({
           No {name} account yet. Until one is connected, approved {name} content is exported for manual upload.
         </p>
       ) : (
-        accounts.map((account) => (
-          <AccountRow key={account.id} account={account} personaId={personaId} onChanged={onChanged} />
-        ))
+        children
       )}
 
       {showToken && (
@@ -290,13 +389,13 @@ function OAuthPlatformCard({
 /** A manual-export platform: only a handle can be saved. */
 function ManualPlatformCard({
   platform,
-  accounts,
   personaId,
+  children,
   onChanged,
 }: {
   platform: string;
-  accounts: PublicAccount[];
   personaId: string;
+  children: ReactNode;
   onChanged: () => void;
 }) {
   const action = useAction();
@@ -333,20 +432,28 @@ function ManualPlatformCard({
         </button>
       </div>
       <ErrorBox message={action.error} />
-      {accounts.map((account) => (
-        <AccountRow key={account.id} account={account} personaId={personaId} onChanged={onChanged} />
-      ))}
+      {children}
     </div>
   );
 }
 
 /**
  * Platform accounts of one persona (wizard step 5 and the Accounts tab):
- * OAuth connect for YouTube / X / LinkedIn, handle-only entries for the
+ * OAuth connect for YouTube / X / LinkedIn, own Telegram / Discord channels, handle-only entries for the
  * manual-export platforms.
  */
-export function AccountsPanel({ personaId, onChanged }: { personaId: string; onChanged?: () => void }) {
+export function AccountsPanel({
+  personaId,
+  linkOnly,
+  onChanged,
+}: {
+  personaId: string;
+  /** Only the linking forms, for a page that lists the accounts itself. */
+  linkOnly?: boolean;
+  onChanged?: () => void;
+}) {
   const accounts = useLoad(() => api.get<PublicAccount[]>(`/personas/${personaId}/accounts`), [personaId]);
+  const products = useLoad(() => api.get<ProductListItem[]>('/products'));
   const oauth = useLoad(() => api.get<OAuthPlatformInfo[]>('/oauth/platforms'));
 
   const refresh = () => {
@@ -355,8 +462,14 @@ export function AccountsPanel({ personaId, onChanged }: { personaId: string; onC
     onChanged?.();
   };
   const forPlatform = (platform: string) => accounts.data?.filter((account) => account.platform === platform) ?? [];
+  const rows = (platform: string) =>
+    linkOnly
+      ? null
+      : forPlatform(platform).map((account) => (
+          <AccountRow key={account.id} account={account} products={products.data ?? []} onChanged={refresh} />
+        ));
   // Accounts on platforms outside both lists (for example saved through the API directly).
-  const known: readonly string[] = [...OAUTH_PLATFORMS, ...MANUAL_ONLY_PLATFORMS];
+  const known: readonly string[] = [...OAUTH_PLATFORMS, ...CHANNEL_PLATFORMS, ...MANUAL_ONLY_PLATFORMS];
   const others = accounts.data?.filter((account) => !known.includes(account.platform)) ?? [];
 
   return (
@@ -367,7 +480,7 @@ export function AccountsPanel({ personaId, onChanged }: { personaId: string; onC
           Refresh
         </button>
       </div>
-      <ErrorBox message={accounts.error} />
+      <ErrorBox message={accounts.error ?? products.error} />
       <ErrorBox message={oauth.error ? `Could not read the OAuth setup: ${oauth.error}` : null} />
       {accounts.loading && !accounts.data && <Loading />}
 
@@ -381,7 +494,14 @@ export function AccountsPanel({ personaId, onChanged }: { personaId: string; onC
               accounts={forPlatform(platform)}
               personaId={personaId}
               onChanged={refresh}
-            />
+            >
+              {rows(platform)}
+            </OAuthPlatformCard>
+          ))}
+          {CHANNEL_PLATFORMS.map((platform) => (
+            <ChannelPlatformCard key={platform} platform={platform} personaId={personaId} onChanged={refresh}>
+              {rows(platform)}
+            </ChannelPlatformCard>
           ))}
 
           <h2>Manual-export platforms</h2>
@@ -393,20 +513,21 @@ export function AccountsPanel({ personaId, onChanged }: { personaId: string; onC
             <ManualPlatformCard
               key={platform}
               platform={platform}
-              accounts={forPlatform(platform)}
               personaId={personaId}
               onChanged={refresh}
-            />
+            >
+              {rows(platform)}
+            </ManualPlatformCard>
           ))}
 
-          {others.length > 0 && (
+          {!linkOnly && others.length > 0 && (
             <>
               <h2>Other accounts</h2>
               <div className="card">
                 {others.map((account) => (
                   <div key={account.id}>
                     <div className="small muted">{platformLabel(account.platform)}</div>
-                    <AccountRow account={account} personaId={personaId} onChanged={refresh} />
+                    <AccountRow account={account} products={products.data ?? []} onChanged={refresh} />
                   </div>
                 ))}
               </div>

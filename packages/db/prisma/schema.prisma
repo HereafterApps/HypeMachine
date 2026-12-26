@@ -143,7 +143,18 @@ enum Platform {
   LINKEDIN
   WHATSAPP
   DISCORD
+  TELEGRAM
   MANUAL_EXPORT
+}
+
+// What kind of show a piece of content is (HYPE_AVENUES.md, section 2).
+enum ContentFormat {
+  CHARACTER_SHOW
+  EXPLAINER
+  QA
+  STORY
+  TEASER
+  LAUNCH
 }
 
 enum ContentType {
@@ -243,7 +254,7 @@ model Persona {
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
 
-  owner            User              @relation(fields: [ownerId], references: [id])
+  owner            User               @relation(fields: [ownerId], references: [id])
   memories         PersonaMemory[]
   assets           PersonaAsset[]
   campaigns        Campaign[]
@@ -287,14 +298,82 @@ model PersonaAsset {
   @@index([personaId, type])
 }
 
+// A product is the parent of its campaigns: they inherit its facts, message
+// and limits, and a campaign's own product fields override it when set.
+model Product {
+  id               String       @id @default(cuid())
+  name             String
+  slug             String       @unique
+  status           EntityStatus @default(ACTIVE)
+  description      String       @default("")
+  url              String?
+  targetAudience   String?
+  mainMessage      String?
+  brandVoice       String?
+  // Claims that are true and may be made; merged into every campaign's policy.
+  facts            String[]     @default([])
+  bannedClaims     String[]     @default([])
+  bannedTopics     String[]     @default([])
+  // Generation stops for the rest of the UTC month once reached. Null = no limit.
+  monthlyBudgetUsd Float?
+  // Public sign-up page at /w/<slug>.
+  waitlistEnabled  Boolean      @default(false)
+  waitlistHeadline String?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  campaigns Campaign[]
+  accounts  ProductAccount[]
+  signups   WaitlistSignup[]
+}
+
+// Which products may post through an account. No row means not allowed.
+model ProductAccount {
+  productId String
+  accountId String
+  createdAt DateTime @default(now())
+
+  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  account PlatformAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@id([productId, accountId])
+  @@index([accountId])
+}
+
+// Optional narrowing: the exact accounts a campaign posts to.
+model CampaignAccount {
+  campaignId String
+  accountId  String
+
+  campaign Campaign        @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  account  PlatformAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@id([campaignId, accountId])
+  @@index([accountId])
+}
+
+model WaitlistSignup {
+  id          String   @id @default(cuid())
+  productId   String
+  email       String
+  // The exact wording the person agreed to.
+  consentText String
+  createdAt   DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, email])
+}
+
 model Campaign {
-  id                 String          @id @default(cuid())
+  id                 String             @id @default(cuid())
   personaId          String
+  productId          String?
   name               String
   slug               String
-  status             EntityStatus    @default(ACTIVE)
-  campaignType       CampaignType    @default(CUSTOM)
-  objective          String          @default("")
+  status             EntityStatus       @default(ACTIVE)
+  campaignType       CampaignType       @default(CUSTOM)
+  objective          String             @default("")
   // Campaign subject/topic (build-spec section 4.3) - also the key for the
   // cross-persona coordination check (section 2.4). Defaults to productName.
   subject            String?
@@ -305,19 +384,23 @@ model Campaign {
   productName        String?
   productDescription String?
   productUrl         String?
-  directnessLevel    DirectnessLevel @default(CASUAL)
-  plugFrequency      PlugFrequency   @default(WHEN_NATURAL)
+  directnessLevel    DirectnessLevel    @default(CASUAL)
+  plugFrequency      PlugFrequency      @default(WHEN_NATURAL)
   plugPercentage     Int?
   mainMessage        String?
   productLine        String?
   primaryKpi         String?
-  secondaryKpis      String[]        @default([])
+  secondaryKpis      String[]           @default([])
   startDate          DateTime?
   endDate            DateTime?
-  createdAt          DateTime        @default(now())
-  updatedAt          DateTime        @updatedAt
+  // Content formats this campaign rotates through; empty = free choice.
+  formats            ContentFormat[]    @default([])
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
 
   persona          Persona            @relation(fields: [personaId], references: [id], onDelete: Cascade)
+  product          Product?           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  accounts         CampaignAccount[]
   sources          CampaignSource[]
   guardrailConfig  GuardrailConfig?
   schedules        ContentSchedule[]
@@ -326,6 +409,7 @@ model Campaign {
 
   @@unique([personaId, slug])
   @@index([status])
+  @@index([productId])
 }
 
 model CampaignSource {
@@ -383,7 +467,10 @@ model PlatformAccount {
   createdAt             DateTime           @default(now())
   updatedAt             DateTime           @updatedAt
 
-  persona Persona @relation(fields: [personaId], references: [id], onDelete: Cascade)
+  persona        Persona           @relation(fields: [personaId], references: [id], onDelete: Cascade)
+  products       ProductAccount[]
+  campaigns      CampaignAccount[]
+  publishedPosts PublishedPost[]
 
   @@unique([personaId, platform, handle])
 }
@@ -411,29 +498,30 @@ model ContentSchedule {
 }
 
 model GeneratedContent {
-  id                 String        @id @default(cuid())
+  id                 String         @id @default(cuid())
   personaId          String
   campaignId         String
   platform           Platform
   contentType        ContentType
-  status             ContentStatus @default(DRAFT_GENERATED)
+  format             ContentFormat?
+  status             ContentStatus  @default(DRAFT_GENERATED)
   title              String?
   hook               String?
   script             String?
   caption            String?
   bodyText           String?
-  hashtags           String[]      @default([])
+  hashtags           String[]       @default([])
   cta                String?
   generationPrompt   String?
   generationMetadata Json?
-  sourceCitations    String[]      @default([])
+  sourceCitations    String[]       @default([])
   riskScore          Int?
   guardrailResult    Json?
   scheduledFor       DateTime?
   // Reason the last publish attempt failed (shown next to the retry control).
   lastError          String?
-  createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
 
   persona       Persona        @relation(fields: [personaId], references: [id], onDelete: Cascade)
   campaign      Campaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
@@ -494,6 +582,8 @@ model PublishedPost {
   // One live post per content item - prevents double-publishing at the DB.
   generatedContentId String              @unique
   platform           Platform
+  // Account it went out through; metrics must be read with the same one.
+  accountId          String?
   platformPostId     String
   platformUrl        String?
   publishedAt        DateTime            @default(now())
@@ -502,6 +592,7 @@ model PublishedPost {
   createdAt          DateTime            @default(now())
 
   generatedContent GeneratedContent    @relation(fields: [generatedContentId], references: [id], onDelete: Cascade)
+  account          PlatformAccount?    @relation(fields: [accountId], references: [id], onDelete: SetNull)
   snapshots        AnalyticsSnapshot[]
 
   @@index([platform, publishedAt])

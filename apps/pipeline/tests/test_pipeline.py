@@ -204,6 +204,17 @@ def test_hashtags_are_scanned_and_junk_citations_rejected():
     assert any("primary source" in b for b in result["blockers"])
 
 
+def test_format_and_brand_voice_reach_the_prompt():
+    from hype_pipeline.prompts import build_campaign_context, build_platform_context
+    from hype_pipeline.schemas import CampaignContext
+
+    show = build_platform_context("X", "TEXT_POST", "TEASER", "There are 3 day(s) left.")
+    assert "Teaser:" in show and "3 day(s) left" in show
+    assert "# Format" not in build_platform_context("X", "TEXT_POST")
+    campaign = CampaignContext(name="n", campaignType="CUSTOM", brandVoice="dry and kind")
+    assert "dry and kind" in build_campaign_context(campaign, [], [], [])
+
+
 def test_escalation_flag_raises_risk_above_low():
     result = client.post(
         "/evaluate",

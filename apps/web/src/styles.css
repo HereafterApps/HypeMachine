@@ -235,6 +235,10 @@ fieldset { border: 1px solid var(--border); border-radius: 8px; }
 legend { font-size: 12px; color: var(--text-dim); padding: 0 6px; }
 .check { display: inline-flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--text); cursor: pointer; }
 .check input { margin-top: 3px; }
+.check-group { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.check-group legend { padding: 0; margin-bottom: 6px; font-size: 12px; color: var(--text-dim); }
+.check-group .hint { flex-basis: 100%; }
+details > summary { cursor: pointer; font-size: 13px; color: var(--text-dim); }
 .inline-form {
   margin-top: 12px; padding: 14px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-panel);
 }
@@ -393,6 +397,7 @@ button.choice.selected { border-color: var(--accent); background: rgba(79, 140, 
 .bar-fill { height: 100%; border-radius: 999px; background: var(--accent); }
 .bar-fill.tone-green { background: var(--green); }
 .bar-fill.tone-purple { background: var(--purple); }
+.bar-fill.tone-red { background: var(--red); }
 .bar-list { display: flex; flex-direction: column; gap: 8px; }
 .bar-row { display: grid; grid-template-columns: minmax(120px, 34%) minmax(60px, 1fr) auto; gap: 12px; align-items: center; }
 .bar-label { font-size: 13px; min-width: 0; overflow-wrap: anywhere; }

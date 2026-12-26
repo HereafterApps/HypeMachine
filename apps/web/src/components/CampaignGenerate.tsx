@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, type CampaignDetail, type GenerationResult } from '../api';
-import { GENERATE_CONTENT_TYPES, REPLY_CONTENT_TYPES, TARGET_PLATFORMS } from '../lib/enums';
+import { CONTENT_FORMATS, GENERATE_CONTENT_TYPES, REPLY_CONTENT_TYPES, TARGET_PLATFORMS } from '../lib/enums';
 import { fromLocalInput, label, platformLabel } from '../lib/format';
 import { EnumSelect, Field } from './Field';
 import { ErrorBox, notifyApprovalsChanged, useAction } from './util';
@@ -47,6 +47,7 @@ export function CampaignGenerate({ campaign, onGenerated }: { campaign: Campaign
   const [form, setForm] = useState({
     platform: 'X',
     contentType: 'TEXT_POST',
+    format: '',
     extraInstructions: '',
     scheduledFor: '',
     replyingTo: '',
@@ -63,7 +64,9 @@ export function CampaignGenerate({ campaign, onGenerated }: { campaign: Campaign
       ? `This campaign is ${label(campaign.status).toLowerCase()}. Resume it to generate.`
       : campaign.persona.status !== 'ACTIVE'
         ? `The persona ${campaign.persona.name} is ${label(campaign.persona.status).toLowerCase()}. Resume it to generate.`
-        : null;
+        : campaign.product && campaign.product.status !== 'ACTIVE'
+          ? `The product ${campaign.product.name} is ${label(campaign.product.status).toLowerCase()}. Resume it to generate.`
+          : null;
 
   const finish = (generated: GenerationResult[], failures: string[]) => {
     setResults(generated);
@@ -106,6 +109,7 @@ export function CampaignGenerate({ campaign, onGenerated }: { campaign: Campaign
       api.post<GenerationResult>(`/generation/run/${campaign.id}`, {
         platform: form.platform,
         contentType: form.contentType,
+        ...(form.format && !isReply ? { format: form.format } : {}),
         ...(form.extraInstructions.trim() ? { extraInstructions: form.extraInstructions.trim() } : {}),
         ...(scheduledFor ? { scheduledFor } : {}),
         ...(isReply && form.replyingTo.trim() ? { replyingTo: form.replyingTo.trim() } : {}),
@@ -162,6 +166,16 @@ export function CampaignGenerate({ campaign, onGenerated }: { campaign: Campaign
             <Field label="Content type" style={{ flex: 1 }}>
               <EnumSelect value={form.contentType} options={GENERATE_CONTENT_TYPES} onChange={(contentType) => set({ contentType })} />
             </Field>
+            {!isReply && !isDebunk && (
+              <Field label="Kind of post" style={{ flex: 1 }}>
+                <EnumSelect
+                  value={form.format}
+                  options={CONTENT_FORMATS}
+                  emptyLabel="Next in turn"
+                  onChange={(format) => set({ format })}
+                />
+              </Field>
+            )}
             <Field label="Publish time" hint="Optional, your local time. Empty publishes on approval." style={{ flex: 1 }}>
               <input type="datetime-local" value={form.scheduledFor} onChange={(e) => set({ scheduledFor: e.target.value })} />
             </Field>

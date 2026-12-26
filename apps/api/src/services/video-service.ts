@@ -10,6 +10,7 @@ import type { AppContext } from '../context.js';
 import { conflict } from '../lib/errors.js';
 import { notifyApprovalRequested } from './approval-notify.js';
 import { withJobLog, type JobLogMeta } from './job-log.js';
+import { ProductService } from './product-service.js';
 
 /** Content statuses a video may still be (re)rendered in. */
 const RENDERABLE_CONTENT: readonly string[] = ['DRAFT_GENERATED', 'PENDING_APPROVAL', 'NEEDS_EDIT'];
@@ -97,7 +98,7 @@ export class VideoService {
       where: { id: contentId },
       include: {
         persona: { include: { assets: true } },
-        campaign: { include: { sources: true } },
+        campaign: { include: { sources: true, product: true } },
         videoAsset: true,
       },
     });
@@ -138,6 +139,9 @@ export class VideoService {
         reason: `Video is ${content.videoAsset?.status ?? 'missing'}; another render owns it or it is already complete.`,
       };
     }
+
+    // Checked after the claim, so a refusal shows as FAILED with this reason.
+    await new ProductService(this.ctx).assertWithinBudget(content.campaign.product);
 
     const workDir = await mkdtemp(join(tmpdir(), 'hype-video-'));
     try {

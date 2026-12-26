@@ -33,10 +33,12 @@ export function ContentCard({
       <div className="row">
         <PlatformBadge platform={item.platform} />
         <span className="badge">{label(item.contentType)}</span>
+        {item.format && <span className="badge">{label(item.format)}</span>}
         <StatusBadge status={item.status} />
         <RiskBadge level={riskLevelOf(item)} />
         <GuardrailBadge result={item.guardrailResult} />
         <span className="muted small grow">
+          {item.campaign?.product && <strong>{item.campaign.product.name}: </strong>}
           {item.persona?.name ?? 'Unknown persona'} / {item.campaign?.name ?? 'Unknown campaign'}
         </span>
         <Link className="small" to={`/approvals/${item.id}`}>

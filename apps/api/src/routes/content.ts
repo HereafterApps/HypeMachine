@@ -1,10 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { CONTENT_STATUSES, CONTENT_TYPES, PLATFORMS } from '@hype/core';
+import { CONTENT_FORMATS, CONTENT_STATUSES, CONTENT_TYPES, PLATFORMS } from '@hype/core';
 import type { AppContext } from '../context.js';
 import { conflict } from '../lib/errors.js';
 import { GenerationService } from '../services/generation-service.js';
 import { ApprovalService } from '../services/approval-service.js';
+import { AccountService } from '../services/account-service.js';
 import { VideoService } from '../services/video-service.js';
 
 export function contentRoutes(ctx: AppContext) {
@@ -12,6 +13,7 @@ export function contentRoutes(ctx: AppContext) {
     const generation = new GenerationService(ctx);
     const approvals = new ApprovalService(ctx);
     const video = new VideoService(ctx);
+    const accounts = new AccountService(ctx);
 
     // --- Generation routes (section 17) ---
     app.post('/generation/run/:campaignId', async (request, reply) => {
@@ -24,6 +26,7 @@ export function contentRoutes(ctx: AppContext) {
           scheduledFor: z.coerce.date().optional(),
           replyingTo: z.string().optional(),
           claimToDebunk: z.string().min(1).optional(),
+          format: z.enum(CONTENT_FORMATS).optional(),
         })
         .parse(request.body);
       const result = await generation.generate({ campaignId, ...body });
@@ -70,6 +73,7 @@ export function contentRoutes(ctx: AppContext) {
         .object({
           personaId: z.string().optional(),
           campaignId: z.string().optional(),
+          productId: z.string().optional(),
           platform: z.enum(PLATFORMS).optional(),
           contentType: z.enum(CONTENT_TYPES).optional(),
           status: z.enum(CONTENT_STATUSES).optional(),
@@ -79,7 +83,7 @@ export function contentRoutes(ctx: AppContext) {
           take: z.coerce.number().int().min(1).max(200).default(50),
         })
         .parse(request.query);
-      const { take, riskLevel, scheduledFrom, scheduledTo, ...filters } = query;
+      const { take, riskLevel, scheduledFrom, scheduledTo, productId, ...filters } = query;
       // Same thresholds as riskLevelFromScore in @hype/core.
       const riskRange = {
         LOW: { lt: 30 },
@@ -88,6 +92,7 @@ export function contentRoutes(ctx: AppContext) {
       } as const;
       const where = {
         ...filters,
+        ...(productId ? { campaign: { productId } } : {}),
         ...(riskLevel ? { riskScore: riskRange[riskLevel] } : {}),
         ...(scheduledFrom || scheduledTo
           ? { scheduledFor: { ...(scheduledFrom ? { gte: scheduledFrom } : {}), ...(scheduledTo ? { lte: scheduledTo } : {}) } }
@@ -97,7 +102,7 @@ export function contentRoutes(ctx: AppContext) {
         where,
         include: {
           persona: { select: { name: true, slug: true } },
-          campaign: { select: { name: true, slug: true } },
+          campaign: { select: { name: true, slug: true, product: { select: { id: true, name: true } } } },
           videoAsset: true,
           approvals: { orderBy: { createdAt: 'desc' }, take: 1 },
         },
@@ -118,6 +123,27 @@ export function contentRoutes(ctx: AppContext) {
           publishedPost: true,
         },
       });
+    });
+
+    // The account an item would post to if it were approved now (null = export bundle).
+    app.get('/content/:id/destination', async (request) => {
+      const { id } = request.params as { id: string };
+      const content = await ctx.prisma.generatedContent.findUniqueOrThrow({
+        where: { id },
+        include: { campaign: { include: { product: true } } },
+      });
+      const account = await accounts.findForPublishing(content.campaign, content.platform);
+      const blocked =
+        account === null &&
+        (await ctx.prisma.platformAccount.count({
+          where: { personaId: content.personaId, platform: content.platform },
+        })) > 0;
+      return {
+        product: content.campaign.product?.name ?? null,
+        account: account ? { handle: account.handle, authStatus: account.authStatus } : null,
+        // The character has an account here, but this product or campaign may not use it.
+        accountNotAllowed: blocked,
+      };
     });
 
     // Content edits route through the approval workflow so guardrails re-run

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { CONTENT_TYPES, PLATFORMS } from '@hype/core';
+import { CONTENT_FORMATS, CONTENT_TYPES, PLATFORMS } from '@hype/core';
 import { OAUTH_PLATFORMS } from '@hype/publishing';
 import { describeVideoProviders } from '@hype/video';
 import type { AppContext } from '../context.js';
@@ -33,8 +33,7 @@ export function settingsRoutes(ctx: AppContext) {
         video,
         publishing: {
           implemented: ctx.publishing.implementedPlatforms(),
-          // Discord is a notification channel, not a place content is posted.
-          manualOnly: ctx.publishing.manualOnlyPlatforms().filter((p) => p !== 'DISCORD'),
+          manualOnly: ctx.publishing.manualOnlyPlatforms(),
           oauth: OAUTH_PLATFORMS.map((platform) => ({
             platform,
             configured: accounts.oauthClient(platform) != null,
@@ -77,7 +76,13 @@ export function settingsRoutes(ctx: AppContext) {
       const { id } = request.params as { id: string };
       const job = await ctx.prisma.jobLog.findUniqueOrThrow({ where: { id } });
       if (job.status !== 'FAILED') throw conflict('Only FAILED jobs can be retried.');
-      const details = (job.metadata ?? {}) as { platform?: string; contentType?: string };
+      const details = (job.metadata ?? {}) as {
+        platform?: string;
+        contentType?: string;
+        format?: string;
+        scheduledFor?: string;
+        launchAt?: string;
+      };
 
       switch (job.jobName) {
         case 'GenerateContentJob': {
@@ -90,6 +95,9 @@ export function settingsRoutes(ctx: AppContext) {
             campaignId: job.campaignId,
             platform: platform.data,
             contentType: contentType.data,
+            format: z.enum(CONTENT_FORMATS).safeParse(details.format).data,
+            scheduledFor: details.scheduledFor ? new Date(details.scheduledFor) : undefined,
+            launchAt: details.launchAt ? new Date(details.launchAt) : undefined,
           });
           return { retried: job.jobName, contentId: result.content.id };
         }

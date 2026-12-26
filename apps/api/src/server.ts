@@ -15,9 +15,13 @@ import { settingsRoutes } from './routes/settings.js';
 import { accountRoutes } from './routes/accounts.js';
 import { fileRoutes } from './routes/files.js';
 import { insightRoutes } from './routes/insights.js';
+import { productRoutes } from './routes/products.js';
+import { waitlistRoutes } from './routes/waitlist.js';
 
 /** OAuth redirect targets: the platform sends the user's browser here without our token. */
 const OAUTH_CALLBACK = /^\/oauth\/[a-z]+\/callback(\?|$)/;
+/** Public waitlist pages; each product has to switch its own on (routes/waitlist.ts). */
+const WAITLIST_PAGE = /^\/w\/[a-z0-9-]+(\?|$)/;
 
 export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
@@ -34,6 +38,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     if (request.url === '/health') return;
     // The callback authenticates itself through its encrypted state parameter.
     if (request.method === 'GET' && OAUTH_CALLBACK.test(request.url)) return;
+    if (['GET', 'POST'].includes(request.method) && WAITLIST_PAGE.test(request.url)) return;
     const provided = createHash('sha256')
       .update(request.headers.authorization ?? '')
       .digest();
@@ -92,6 +97,8 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(accountRoutes(ctx));
   await app.register(fileRoutes(ctx));
   await app.register(insightRoutes(ctx));
+  await app.register(productRoutes(ctx));
+  await app.register(waitlistRoutes(ctx));
 
   return app;
 }

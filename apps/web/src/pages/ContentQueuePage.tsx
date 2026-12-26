@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, type CampaignListItem, type ContentItem, type PersonaListItem } from '../api';
+import { ProductFilter } from '../components/ProductFilter';
 import { ContentCard } from '../components/ContentCard';
 import type { ActionOutcome } from '../components/ContentActions';
 import { Check, EnumSelect, Field } from '../components/Field';
@@ -13,6 +14,7 @@ import { fromDateInput, platformLabel } from '../lib/format';
 
 const TAKE_OPTIONS = ['50', '100', '200'];
 const FILTER_KEYS = [
+  'productId',
   'personaId',
   'campaignId',
   'platform',
@@ -39,6 +41,7 @@ export function ContentQueuePage() {
   const campaigns = useLoad(() => api.get<CampaignListItem[]>('/campaigns'));
 
   const filters = {
+    productId: params.get('productId') ?? '',
     personaId: params.get('personaId') ?? '',
     campaignId: params.get('campaignId') ?? '',
     platform: pick(params.get('platform'), PLATFORMS),
@@ -54,7 +57,7 @@ export function ContentQueuePage() {
   // The API takes instants; the date inputs are whole local days.
   const query = useMemo(() => {
     const search = new URLSearchParams();
-    for (const key of ['personaId', 'campaignId', 'platform', 'contentType', 'status', 'riskLevel'] as const) {
+    for (const key of ['productId', 'personaId', 'campaignId', 'platform', 'contentType', 'status', 'riskLevel'] as const) {
       if (filters[key]) search.set(key, filters[key]);
     }
     const from = filters.scheduledFrom ? fromDateInput(filters.scheduledFrom) : null;
@@ -76,6 +79,9 @@ export function ContentQueuePage() {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value);
     else next.delete(key);
+    // Changing the product drops a campaign that belongs to another one.
+    const campaign = campaigns.data?.find((c) => c.id === filters.campaignId);
+    if (key === 'productId' && value && campaign && campaign.productId !== value) next.delete('campaignId');
     setParams(next, { replace: true });
   };
   const activeFilters = FILTER_KEYS.filter((key) => filters[key] !== '').length;
@@ -92,9 +98,11 @@ export function ContentQueuePage() {
     refresh();
   };
 
-  // Campaign choices follow the persona filter.
+  // Campaign choices follow the product and persona filters.
   const campaignOptions = (campaigns.data ?? []).filter(
-    (campaign) => !filters.personaId || campaign.personaId === filters.personaId,
+    (campaign) =>
+      (!filters.personaId || campaign.personaId === filters.personaId) &&
+      (!filters.productId || campaign.productId === filters.productId),
   );
 
   return (
@@ -110,6 +118,7 @@ export function ContentQueuePage() {
       </div>
 
       <div className="card filters">
+        <ProductFilter value={filters.productId} onChange={(value) => setFilter('productId', value)} />
         <Field label="Persona">
           <select value={filters.personaId} onChange={(e) => setFilter('personaId', e.target.value)}>
             <option value="">All personas</option>

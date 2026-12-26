@@ -7,8 +7,10 @@ import { onApprovalsChanged } from './util';
 
 const NAV: { to: string; label: string; end?: boolean; badge?: 'approvals' }[] = [
   { to: '/', label: 'Dashboard', end: true },
-  { to: '/personas', label: 'Personas' },
+  { to: '/products', label: 'Products' },
   { to: '/campaigns', label: 'Campaigns' },
+  { to: '/personas', label: 'Personas' },
+  { to: '/accounts', label: 'Accounts' },
   { to: '/content', label: 'Content Queue' },
   { to: '/approvals', label: 'Approvals', badge: 'approvals' },
   { to: '/calendar', label: 'Calendar' },

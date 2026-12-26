@@ -157,22 +157,21 @@ describe('PublishingRegistry', () => {
       await expect(slot?.fetchMetrics('post-1')).rejects.toBeInstanceOf(MetricsUnavailableError);
     }
 
-    // DISCORD has no provider class at all; it still falls back.
-    expect(registry.get('DISCORD')).toBeUndefined();
-    expect(registry.resolve('DISCORD', connected).platform).toBe('MANUAL_EXPORT');
+    // The operator's own channels publish once connected, and export until then.
+    expect(registry.resolve('DISCORD', connected).platform).toBe('DISCORD');
+    expect(registry.resolve('TELEGRAM', baseInput).platform).toBe('MANUAL_EXPORT');
   });
 
   it('lists which platforms have a real API transport', () => {
     const registry = new PublishingRegistry(tempStorage().storage);
 
-    expect(registry.implementedPlatforms()).toEqual(['YOUTUBE', 'X', 'LINKEDIN']);
+    expect(registry.implementedPlatforms()).toEqual(['YOUTUBE', 'X', 'LINKEDIN', 'DISCORD', 'TELEGRAM']);
     expect(registry.manualOnlyPlatforms()).toEqual([
       'TIKTOK',
       'INSTAGRAM',
       'FACEBOOK',
       'THREADS',
       'WHATSAPP',
-      'DISCORD',
     ]);
     expect(registry.manualExport.platform).toBe('MANUAL_EXPORT');
   });

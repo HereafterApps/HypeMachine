@@ -11,6 +11,7 @@ import {
 } from '../api';
 import { AnalyticsOverviewView, Stat } from '../components/AnalyticsView';
 import { BarList } from '../components/Bars';
+import { ProductFilter } from '../components/ProductFilter';
 import { Field } from '../components/Field';
 import { ErrorBox, Loading, OkBox, useAction, useLoad } from '../components/util';
 import { formatCompact, formatNumber, formatUsd, label } from '../lib/format';
@@ -101,12 +102,14 @@ function Costs({ costs }: { costs: CostReport }) {
 /** Analytics (product-plan sections 6.12 and 25): performance, learnings and cost. */
 export function AnalyticsPage() {
   const [params, setParams] = useSearchParams();
+  const productId = params.get('productId') ?? '';
   const personaId = params.get('personaId') ?? '';
   const campaignId = params.get('campaignId') ?? '';
   const personas = useLoad(() => api.get<PersonaListItem[]>('/personas'));
   const campaigns = useLoad(() => api.get<CampaignListItem[]>('/campaigns'));
 
   const query = new URLSearchParams();
+  if (productId) query.set('productId', productId);
   if (personaId) query.set('personaId', personaId);
   if (campaignId) query.set('campaignId', campaignId);
   const queryString = query.toString();
@@ -118,14 +121,14 @@ export function AnalyticsPage() {
   const costs = useLoad(() => api.get<CostReport>('/analytics/costs'));
   const ingest = useAction();
 
-  const setFilter = (key: 'personaId' | 'campaignId', value: string) => {
+  const setFilter = (key: 'productId' | 'personaId' | 'campaignId', value: string) => {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value);
     else next.delete(key);
-    // A campaign belongs to one persona: changing the persona drops a campaign that no longer fits.
-    if (key === 'personaId') {
+    // A campaign has one persona and one product: changing either drops a campaign that no longer fits.
+    if (key !== 'campaignId') {
       const campaign = campaigns.data?.find((c) => c.id === campaignId);
-      if (campaign && value && campaign.personaId !== value) next.delete('campaignId');
+      if (campaign && value && campaign[key] !== value) next.delete('campaignId');
     }
     setParams(next, { replace: true });
   };
@@ -142,7 +145,10 @@ export function AnalyticsPage() {
     }
   };
 
-  const campaignOptions = (campaigns.data ?? []).filter((campaign) => !personaId || campaign.personaId === personaId);
+  const campaignOptions = (campaigns.data ?? []).filter(
+    (campaign) =>
+      (!personaId || campaign.personaId === personaId) && (!productId || campaign.productId === productId),
+  );
 
   return (
     <>
@@ -163,6 +169,7 @@ export function AnalyticsPage() {
       </p>
 
       <div className="card filters">
+        <ProductFilter value={productId} onChange={(value) => setFilter('productId', value)} />
         <Field label="Persona">
           <select value={personaId} onChange={(e) => setFilter('personaId', e.target.value)}>
             <option value="">All personas</option>
@@ -183,7 +190,7 @@ export function AnalyticsPage() {
             ))}
           </select>
         </Field>
-        {(personaId || campaignId) && (
+        {(productId || personaId || campaignId) && (
           <div className="filters-foot">
             <button type="button" className="link-button" onClick={() => setParams({}, { replace: true })}>
               Clear filters

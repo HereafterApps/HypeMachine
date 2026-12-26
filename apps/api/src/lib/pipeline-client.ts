@@ -32,6 +32,7 @@ export interface PipelineCampaignContext {
   plugPercentage?: number | null;
   mainMessage?: string | null;
   productLine?: string | null;
+  brandVoice?: string | null;
   sources: { type: string; title: string; content: string }[];
   learnings: string[];
 }
@@ -45,6 +46,8 @@ export interface PipelineGenerateRequest {
   policy: GuardrailPolicy;
   includePlug?: boolean | null;
   extraInstructions?: string | null;
+  contentFormat?: string | null;
+  formatNotes?: string | null;
   recentSummaries: string[];
   recentTexts: string[];
 }

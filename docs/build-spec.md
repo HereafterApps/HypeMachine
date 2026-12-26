@@ -22,6 +22,10 @@
 > - Entity names in the code follow product-plan section 5
 >   (GeneratedContent/Approval/PublishedPost/AnalyticsSnapshot are
 >   ContentItem/ApprovalItem/Publication/Metric in section 4.3).
+> - Products (26 Dec 2026): products, shared accounts, monthly budgets, content
+>   formats, launch countdowns and a waitlist page are built (section 1.1).
+>   Own Telegram and Discord channels publish automatically once linked;
+>   covered by tests against a fake of each API, not yet by a real channel.
 > - Not built: image-carousel generation, multi-user accounts, billing,
 >   hosting.
 
@@ -48,6 +52,24 @@
 
 - **Persona** — durable. Outlives any campaign. Owns: identity, voice, disclosure text, platform accounts, audience, history, learned preferences.
 - **Campaign** — disposable. A mission with a goal, a subject, target platforms, a content plan, and a lifespan. Attaches to one persona.
+
+### 1.1 Products (added 26 Dec 2026, structure agreed with Raahil)
+
+- **Product** - what is being promoted. Holds the facts, brand voice, banned
+  claims and topics, monthly AI budget and waitlist page that its campaigns
+  share. A campaign belongs to at most one product.
+- A campaign inherits every product field it leaves empty. Product bans always
+  apply; a campaign cannot lift them.
+- **Accounts** belong to a persona and are linked once. Each account lists the
+  products that may post to it: separate by default, shared only when the
+  operator ticks it. A campaign may narrow this to exact accounts.
+- **Budget** counts recorded AI cost per calendar month (UTC). When it is
+  reached, generating stops for that product; the item that crosses it finishes.
+- **Formats** - CHARACTER_SHOW, EXPLAINER, QA, STORY rotate within a campaign;
+  TEASER and LAUNCH come from the countdown planner. Every countdown draft
+  waits for approval, and one that is over 6 hours late cannot be approved.
+- **Waitlist** - a public sign-up page per product, off by default, consent
+  required. It only collects addresses; nothing is emailed.
 
 **The loop (this is the whole product):**
 ```
@@ -85,7 +107,9 @@ Nothing publishes without passing through human approval. This is non-negotiable
 | LinkedIn | Publish | Manual export first | Partial |
 | Facebook / Threads | Publish | Later | Partial |
 | WhatsApp | Broadcast | Later | Opted-in only |
-| Discord | **Internal approval notifications** | ✅ MVP | n/a |
+| Discord (internal) | **Approval notifications** | ✅ MVP | n/a |
+| Discord (own channel) | Publish | Added 26 Dec 2026 | Yes (channel webhook) |
+| Telegram (own channel) | Publish | Added 26 Dec 2026 | Yes (bot; channels only, never groups) |
 | MANUAL_EXPORT | Fallback "channel" — hands finished content to operator to post | ✅ MVP | n/a |
 
 **Honest reality:** "Supported" ≠ "auto-posted." YouTube + X have workable APIs → they're the MVP. Instagram/TikTok are hostile to automated posting and ban accounts for it → they route through **manual export** (system generates, human posts by hand). Architecture must be **adapter-based** so new platforms drop in without touching core.
@@ -117,8 +141,13 @@ Persona
   disclosureText, defaultPlatformTone, platformAccounts[],
   learnedPreferences, createdAt
 
+Product
+  id, name, slug, status, description, url, targetAudience,
+  mainMessage, brandVoice, facts[], bannedClaims[], bannedTopics[],
+  monthlyBudgetUsd, waitlistEnabled, accounts[], signups[]
+
 Campaign
-  id, personaId, goal, subject, type (see enum),
+  id, personaId, productId, formats[], accounts[], goal, subject, type (see enum),
   targetPlatforms[], contentPlan, optimizationTarget,
   status, startAt, endAt
 
@@ -143,7 +172,7 @@ Metric
 
 Enums:
   Platform: YOUTUBE, TIKTOK, INSTAGRAM, FACEBOOK, X, THREADS,
-            LINKEDIN, WHATSAPP, DISCORD, MANUAL_EXPORT
+            LINKEDIN, WHATSAPP, DISCORD, TELEGRAM, MANUAL_EXPORT
   CampaignType: PRODUCT_HYPE, EDUCATION, DEBUNK, CIVIC_MECHANICS
   MessageType: DM_REPLY, WHATSAPP_MESSAGE (opted-in broadcast only)
 ```

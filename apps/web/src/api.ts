@@ -178,6 +178,7 @@ export function fileUrl(storedUrl: string): string {
 export const api = {
   get: <T>(path: string) => request<T>('GET', path),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
+  put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   del: <T>(path: string) => request<T>('DELETE', path),
   /** Authenticated binary download (stored media cannot be linked directly). */
@@ -284,6 +285,71 @@ export interface PublicAccount {
   hasToken: boolean;
   canRefresh: boolean;
   createdAt: string;
+  personaName: string;
+  /** Products allowed to post through this account. */
+  products: ProductRef[];
+}
+
+export interface ProductRef {
+  id: string;
+  name: string;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  slug: string;
+  status: string;
+  description: string;
+  url: string | null;
+  targetAudience: string | null;
+  mainMessage: string | null;
+  brandVoice: string | null;
+  facts: string[];
+  bannedClaims: string[];
+  bannedTopics: string[];
+  /** Null means no limit. */
+  monthlyBudgetUsd: number | null;
+  waitlistEnabled: boolean;
+  waitlistHeadline: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** GET /products */
+export interface ProductListItem extends Product {
+  waitlistUrl: string;
+  spentThisMonthUsd: number;
+  campaignCount: number;
+  activeCampaignCount: number;
+  pendingApprovals: number;
+  accountCount: number;
+  signupCount: number;
+}
+
+/** GET /products/:id */
+export interface ProductDetail extends Product {
+  waitlistUrl: string;
+  spentThisMonthUsd: number;
+  signupCount: number;
+  campaigns: CampaignListItem[];
+  accounts: PublicAccount[];
+}
+
+export interface WaitlistSignup {
+  id: string;
+  email: string;
+  consentText: string;
+  createdAt: string;
+}
+
+/** GET /content/:id/destination */
+export interface Destination {
+  product: string | null;
+  /** Null: approval writes an export bundle. */
+  account: { handle: string; authStatus: string } | null;
+  /** An account exists, but this product or campaign may not use it. */
+  accountNotAllowed: boolean;
 }
 
 /** GET /oauth/platforms and settings.publishing.oauth */
@@ -296,6 +362,9 @@ export interface OAuthPlatformInfo {
 export interface Campaign {
   id: string;
   personaId: string;
+  productId: string | null;
+  /** Kinds of post the campaign takes turns between; empty means no fixed kind. */
+  formats: string[];
   name: string;
   slug: string;
   status: string;
@@ -323,6 +392,8 @@ export interface Campaign {
 /** GET /campaigns */
 export interface CampaignListItem extends Campaign {
   persona: { name: string; slug: string };
+  /** Left out when the list already belongs to one product. */
+  product?: ProductRef | null;
   schedules: Schedule[];
   _count: { generatedContent: number };
   /** Only items waiting on the operator (PENDING_APPROVAL / NEEDS_EDIT). */
@@ -332,6 +403,9 @@ export interface CampaignListItem extends Campaign {
 /** GET /campaigns/:id */
 export interface CampaignDetail extends Campaign {
   persona: Persona;
+  product: Product | null;
+  /** Accounts picked for this campaign; empty means any its product may use. */
+  accounts: { accountId: string }[];
   guardrailConfig: GuardrailConfig | null;
   sources: CampaignSource[];
   schedules: Schedule[];
@@ -446,6 +520,7 @@ export interface ContentItem {
   campaignId: string;
   platform: string;
   contentType: string;
+  format: string | null;
   status: string;
   title: string | null;
   hook: string | null;
@@ -464,7 +539,7 @@ export interface ContentItem {
   createdAt: string;
   updatedAt: string;
   persona?: { name: string };
-  campaign?: { name: string };
+  campaign?: { name: string; product?: ProductRef | null };
   videoAsset?: VideoAsset | null;
   approvals?: Approval[];
   publishedPost?: PublishedPostRow | null;

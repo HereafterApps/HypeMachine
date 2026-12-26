@@ -31,8 +31,40 @@ PLATFORM_CONVENTIONS: dict[str, str] = {
         "LinkedIn: professional but personal, short paragraphs, no more than 3 hashtags, "
         "no engagement bait."
     ),
+    "TELEGRAM": (
+        "Telegram channel: short paragraphs, plain text, first line works as a headline. Followers "
+        "chose this channel, so give them news first. Video captions stay under 700 characters."
+    ),
+    "DISCORD": (
+        "Discord channel: conversational and brief, under 1500 characters, no @everyone or @here."
+    ),
     "MANUAL_EXPORT": (
         "Manual export bundle: platform-neutral formatting; operator will adapt per platform."
+    ),
+}
+
+# What kind of show this is (HYPE_AVENUES.md, section 2).
+FORMAT_RULES: dict[str, str] = {
+    "CHARACTER_SHOW": (
+        "Character show: one episode of a recurring series. Stands alone for a new viewer, "
+        "carries one running joke or thread forward, and ends with a reason to come back."
+    ),
+    "EXPLAINER": (
+        "Explainer: teach exactly one thing. Open with the question or the common mistake, then "
+        "the answer, then one concrete example."
+    ),
+    "QA": "Q&A: open with one question people really ask, then answer it directly and honestly.",
+    "STORY": (
+        "Story: one true event with a beginning, a turn and a point. Use only facts found in the "
+        "source material or allowed claims; never invent customers, quotes, numbers or results."
+    ),
+    "TEASER": (
+        "Teaser: build curiosity and hold one detail back. State only the launch timing given "
+        "here; never invent a date, price or feature."
+    ),
+    "LAUNCH": (
+        "Launch post: say what is available now, who it is for, and the one next step. "
+        "No false scarcity or invented numbers."
     ),
 }
 
@@ -130,6 +162,7 @@ def build_campaign_context(
         f"Plug frequency: {plug}",
         f"Main message: {campaign.mainMessage}" if campaign.mainMessage else "",
         f"Product mention style: {campaign.productLine}" if campaign.productLine else "",
+        f"Brand voice (how the product should sound): {campaign.brandVoice}" if campaign.brandVoice else "",
         (
             "Allowed claims (stay inside these):\n" + "\n".join(f"- {c}" for c in allowed_claims)
             if allowed_claims
@@ -147,13 +180,21 @@ def build_campaign_context(
     return "\n".join(p for p in parts if p)
 
 
-def build_platform_context(platform: str, content_type: str) -> str:
+def build_platform_context(
+    platform: str,
+    content_type: str,
+    content_format: str | None = None,
+    format_notes: str | None = None,
+) -> str:
+    rule = FORMAT_RULES.get(content_format or "")
+    show = ["# Format", rule, *([format_notes] if format_notes else [])] if rule else []
     return "\n".join(
         [
             "# Platform",
             f"Platform: {platform}",
             f"Content format: {content_type}",
             PLATFORM_CONVENTIONS.get(platform, "Follow general social-media best practices."),
+            *show,
         ]
     )
 

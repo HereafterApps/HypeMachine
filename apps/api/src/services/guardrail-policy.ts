@@ -1,5 +1,5 @@
 import type { CampaignPlugType } from '@hype/core';
-import type { Campaign, GeneratedContent, GuardrailConfig } from '@hype/db';
+import type { Campaign, GeneratedContent, GuardrailConfig, Product } from '@hype/db';
 
 /**
  * Policy payload sent to the pipeline service, which owns the guardrail
@@ -18,10 +18,14 @@ export interface GuardrailPolicy {
   directnessLevel: string;
 }
 
+const merge = (...lists: (string[] | undefined)[]) => [...new Set(lists.flatMap((list) => list ?? []))];
+
+/** The product's limits always apply; a campaign can add to them but not lift them. */
 export function buildPolicyFromCampaign(
-  campaign: Campaign & { guardrailConfig: GuardrailConfig | null },
+  campaign: Campaign & { guardrailConfig: GuardrailConfig | null; product: Product | null },
 ): GuardrailPolicy {
   const config = campaign.guardrailConfig;
+  const product = campaign.product;
   const competitorRules = (config?.competitorRules ?? {}) as {
     allowCompetitorMentions?: boolean;
     names?: string[];
@@ -29,9 +33,9 @@ export function buildPolicyFromCampaign(
   return {
     campaignType: campaign.campaignType,
     allowedTopics: config?.allowedTopics ?? [],
-    bannedTopics: config?.bannedTopics ?? [],
-    allowedClaims: config?.allowedClaims ?? [],
-    bannedClaims: config?.bannedClaims ?? [],
+    bannedTopics: merge(product?.bannedTopics, config?.bannedTopics),
+    allowedClaims: merge(product?.facts, config?.allowedClaims),
+    bannedClaims: merge(product?.bannedClaims, config?.bannedClaims),
     requiredDisclosures: config?.requiredDisclosures ?? [],
     wordsToAvoid: config?.wordsToAvoid ?? [],
     allowCompetitorMentions: competitorRules.allowCompetitorMentions ?? false,

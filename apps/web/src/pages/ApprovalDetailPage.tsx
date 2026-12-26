@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, type Approval, type ContentDetail, type ContentItem, type PublicAccount } from '../api';
+import { api, type Approval, type ContentDetail, type ContentItem, type Destination } from '../api';
 import { ContentActions, type ActionOutcome } from '../components/ContentActions';
 import { ExportBundle } from '../components/ExportBundle';
 import { GuardrailBadge, GuardrailPanel } from '../components/GuardrailPanel';
@@ -19,7 +19,6 @@ import {
   usePolling,
   type FlashMessage,
 } from '../components/util';
-import { MANUAL_ONLY_PLATFORMS, OAUTH_PLATFORMS } from '../lib/enums';
 import {
   contentHeadline,
   formatDateTime,
@@ -39,26 +38,26 @@ export function ApprovalDetailPage() {
 }
 
 /** Where an approved item will go, in plain words. */
-function destinationNote(item: ContentDetail, accounts: PublicAccount[] | null): string {
+function destinationNote(item: ContentDetail, destination: Destination | null): string {
   const platform = platformLabel(item.platform);
   if (item.platform === 'MANUAL_EXPORT') {
     return 'Approval writes an export bundle that you upload by hand.';
   }
-  const mine = accounts?.filter((account) => account.platform === item.platform) ?? [];
-  if ((MANUAL_ONLY_PLATFORMS as readonly string[]).includes(item.platform)) {
-    const handle = mine[0]?.handle;
-    return `Automated posting to ${platform} is deliberately not supported. Approval writes an export bundle for you to upload by hand${handle ? ` to ${formatHandle(handle)}` : ''}.`;
+  if (!destination) return `Checking where this goes on ${platform}...`;
+  const { account, accountNotAllowed, product } = destination;
+  if (account?.authStatus === 'CONNECTED') {
+    return `Approval posts this to ${formatHandle(account.handle)} on ${platform}.`;
   }
-  if ((OAUTH_PLATFORMS as readonly string[]).includes(item.platform)) {
-    if (accounts === null) return `Checking the persona's ${platform} connection...`;
-    const connected = mine.find((account) => account.authStatus === 'CONNECTED');
-    if (connected) return `Approval publishes through the ${platform} API to ${formatHandle(connected.handle)}.`;
-    if (mine.some((account) => account.authStatus === 'EXPIRED')) {
-      return `The ${platform} connection has expired. Until it is reconnected, approval writes an export bundle for manual upload.`;
-    }
-    return `No ${platform} account is connected for this persona, so approval writes an export bundle for manual upload.`;
+  if (account?.authStatus === 'EXPIRED') {
+    return `The ${platform} connection has expired. Until it is reconnected, approval writes an export bundle for manual upload.`;
   }
-  return `${platform} has no publishing API here: approval writes an export bundle for manual upload.`;
+  if (account) {
+    return `Approval writes an export bundle for you to upload by hand to ${formatHandle(account.handle)} on ${platform}.`;
+  }
+  if (accountNotAllowed) {
+    return `This persona has a ${platform} account, but ${product ?? 'this campaign'} may not use it. Approval writes an export bundle instead. Allow it on the Accounts page.`;
+  }
+  return `No ${platform} account is linked, so approval writes an export bundle for manual upload.`;
 }
 
 function ApprovalHistory({ approvals }: { approvals: Approval[] }) {
@@ -103,11 +102,7 @@ function ApprovalDetail({ id }: { id: string }) {
   // While the video is queued or rendering, check again every 5 seconds.
   usePolling(Boolean(item && isVideoPending(item)), refresh, 5000);
 
-  const personaId = item?.personaId;
-  const accounts = useLoad<PublicAccount[] | null>(
-    () => (personaId ? api.get<PublicAccount[]>(`/personas/${personaId}/accounts`) : Promise.resolve(null)),
-    [personaId],
-  );
+  const destination = useLoad(() => api.get<Destination>(`/content/${id}/destination`), [id]);
   // The published post (link or export bundle) only exists once the item is live.
   const isPublished = item?.status === 'PUBLISHED';
   const published = useLoad<ContentItem | null>(
@@ -318,6 +313,7 @@ function ApprovalDetail({ id }: { id: string }) {
             <div className="card-title">Destination and timing</div>
             <KeyValues
               rows={[
+                ...(destination.data?.product ? [{ label: 'Product', value: destination.data.product }] : []),
                 { label: 'Platform', value: platformLabel(item.platform) },
                 {
                   label: 'Publish time',
@@ -329,10 +325,10 @@ function ApprovalDetail({ id }: { id: string }) {
                 { label: 'Disclosure', value: item.persona.disclosureText },
               ]}
             />
-            <p className="note">{destinationNote(item, accounts.data)}</p>
-            {accounts.error && <p className="note">Could not check the account connection: {accounts.error}</p>}
-            <Link className="small" to={`/personas/${item.personaId}?tab=accounts`}>
-              Manage this persona's accounts
+            <p className="note">{destinationNote(item, destination.data)}</p>
+            {destination.error && <p className="note">Could not check the account: {destination.error}</p>}
+            <Link className="small" to="/accounts">
+              Manage accounts
             </Link>
           </section>
 

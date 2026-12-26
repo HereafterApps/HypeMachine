@@ -19,6 +19,15 @@ const QUICK_ACTION_INSTRUCTIONS: Record<string, string> = {
   CHANGE_VISUAL_STYLE: 'Keep the script but propose a different visual treatment.',
 };
 
+/** Launch time a countdown draft was written for, so a rewrite counts to the same day. */
+function readLaunchAt(metadata: unknown): Date | undefined {
+  const value = (metadata as { launchAt?: unknown } | null)?.launchAt;
+  return typeof value === 'string' ? new Date(value) : undefined;
+}
+
+/** How late a countdown post may still go out. */
+const TEASER_GRACE_MS = 6 * 60 * 60 * 1000;
+
 /** Approval workflow (product-plan section 7.5, section 11). Human approval is mandatory. */
 export class ApprovalService {
   private readonly publishing: PublishingService;
@@ -74,6 +83,15 @@ export class ApprovalService {
       throw new Error(
         'DEBUNK content without a primary-source citation cannot be approved.',
       );
+    }
+
+    // "7 days to go" is wrong if it is approved late, so it must not go out now.
+    if (
+      content.format === 'TEASER' &&
+      content.scheduledFor &&
+      content.scheduledFor.getTime() < Date.now() - TEASER_GRACE_MS
+    ) {
+      throw conflict('This countdown post missed its day. Give it a new publish time or reject it.');
     }
 
     const scheduled = content.scheduledFor && content.scheduledFor.getTime() > Date.now();
@@ -178,7 +196,7 @@ export class ApprovalService {
     ) };
     const campaign = await this.ctx.prisma.campaign.findUniqueOrThrow({
       where: { id: content.campaignId },
-      include: { guardrailConfig: true },
+      include: { guardrailConfig: true, product: true },
     });
     const guardrails = await this.ctx.pipeline.evaluate({
       policy: buildPolicyFromCampaign(campaign),
@@ -271,6 +289,8 @@ export class ApprovalService {
       contentType: content.contentType,
       scheduledFor: content.scheduledFor ?? undefined,
       claimToDebunk,
+      format: content.format ?? undefined,
+      launchAt: readLaunchAt(content.generationMetadata),
       extraInstructions: `${extra}\nThe previous draft was: "${previous}". Produce a replacement, not a copy.`,
     });
 

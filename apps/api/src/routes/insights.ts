@@ -219,11 +219,16 @@ export function insightRoutes(ctx: AppContext) {
     // Analytics page (section 6.12), optionally scoped to a persona or campaign.
     app.get('/analytics/overview', async (request) => {
       const query = z
-        .object({ personaId: z.string().optional(), campaignId: z.string().optional() })
+        .object({
+          personaId: z.string().optional(),
+          campaignId: z.string().optional(),
+          productId: z.string().optional(),
+        })
         .parse(request.query);
       const scope = {
         ...(query.personaId ? { personaId: query.personaId } : {}),
         ...(query.campaignId ? { campaignId: query.campaignId } : {}),
+        ...(query.productId ? { campaign: { productId: query.productId } } : {}),
       };
       const posts = (await ctx.prisma.publishedPost.findMany({
         where: Object.keys(scope).length ? { generatedContent: scope } : undefined,

@@ -8,18 +8,22 @@ export function approvalRoutes(ctx: AppContext) {
   return async function routes(app: FastifyInstance) {
     const approvals = new ApprovalService(ctx);
 
-    app.get('/approvals', async () =>
-      ctx.prisma.generatedContent.findMany({
-        where: { status: { in: ['PENDING_APPROVAL', 'NEEDS_EDIT'] } },
+    app.get('/approvals', async (request) => {
+      const { productId } = z.object({ productId: z.string().optional() }).parse(request.query);
+      return ctx.prisma.generatedContent.findMany({
+        where: {
+          status: { in: ['PENDING_APPROVAL', 'NEEDS_EDIT'] },
+          ...(productId ? { campaign: { productId } } : {}),
+        },
         include: {
           persona: { select: { name: true } },
-          campaign: { select: { name: true } },
+          campaign: { select: { name: true, product: { select: { id: true, name: true } } } },
           videoAsset: true,
         },
         orderBy: { createdAt: 'asc' },
         take: 200,
-      }),
-    );
+      });
+    });
 
     app.get('/approvals/:id', async (request) => {
       const { id } = request.params as { id: string };

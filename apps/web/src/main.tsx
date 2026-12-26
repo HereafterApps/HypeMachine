@@ -6,6 +6,7 @@ import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import './styles.css';
 import { Layout } from './components/Layout';
 import { NotFoundPage, RouteError } from './components/RouteError';
+import { AccountsPage } from './pages/AccountsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { ApprovalDetailPage } from './pages/ApprovalDetailPage';
 import { ApprovalsPage } from './pages/ApprovalsPage';
@@ -19,6 +20,9 @@ import { NewCampaignPage } from './pages/NewCampaignPage';
 import { PersonaDetailPage } from './pages/PersonaDetailPage';
 import { PersonaWizardPage } from './pages/PersonaWizardPage';
 import { PersonasPage } from './pages/PersonasPage';
+import { NewProductPage } from './pages/NewProductPage';
+import { ProductDetailPage } from './pages/ProductDetailPage';
+import { ProductsPage } from './pages/ProductsPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 const router = createBrowserRouter([
@@ -33,6 +37,10 @@ const router = createBrowserRouter([
         errorElement: <RouteError />,
         children: [
           { index: true, element: <DashboardPage /> },
+          { path: 'products', element: <ProductsPage /> },
+          { path: 'products/new', element: <NewProductPage /> },
+          { path: 'products/:id', element: <ProductDetailPage /> },
+          { path: 'accounts', element: <AccountsPage /> },
           { path: 'personas', element: <PersonasPage /> },
           { path: 'personas/new', element: <PersonaWizardPage /> },
           { path: 'personas/:id', element: <PersonaDetailPage /> },

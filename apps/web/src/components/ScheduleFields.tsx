@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Raahil Kulshreshtha
 
-import { OAUTH_PLATFORMS, SCHEDULE_CONTENT_TYPES, TARGET_PLATFORMS } from '../lib/enums';
+import { AUTO_PLATFORMS, SCHEDULE_CONTENT_TYPES, TARGET_PLATFORMS } from '../lib/enums';
 import { label, localTimezone, platformLabel } from '../lib/format';
 import { EnumSelect, Field } from './Field';
 
@@ -208,7 +208,7 @@ export function ScheduleFields({
           />
         </Field>
       </div>
-      {!(OAUTH_PLATFORMS as readonly string[]).includes(draft.platform) && (
+      {!(AUTO_PLATFORMS as readonly string[]).includes(draft.platform) && (
         <p className="note" style={{ margin: 0 }}>
           {platformLabel(draft.platform)} content is exported for manual upload after approval; it is never posted automatically.
         </p>

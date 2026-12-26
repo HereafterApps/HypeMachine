@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Raahil Kulshreshtha
 
-import type { Campaign, GuardrailConfig } from '../api';
+import type { Campaign, GuardrailConfig, Product, PublicAccount } from '../api';
 import {
   AGGRESSION_LEVELS,
+  CAMPAIGN_FORMATS,
   CAMPAIGN_TYPES,
   DIRECTNESS_LEVELS,
   MISSION_CAMPAIGN_TYPES,
@@ -10,7 +11,7 @@ import {
   OPTIMIZATION_TARGETS,
   PLUG_FREQUENCIES,
 } from '../lib/enums';
-import { fromDateInput, joinLines, label, splitLines, toDateInput } from '../lib/format';
+import { formatHandle, fromDateInput, joinLines, label, platformLabel, splitLines, toDateInput } from '../lib/format';
 import { readCompetitorRules } from '../lib/narrow';
 import { Check, EnumSelect, Field } from './Field';
 
@@ -18,6 +19,11 @@ import { Check, EnumSelect, Field } from './Field';
 
 export interface CampaignForm {
   personaId: string;
+  /** Empty means no product. */
+  productId: string;
+  formats: string[];
+  /** Empty means any account the product may use. */
+  accountIds: string[];
   name: string;
   campaignType: string;
   objective: string;
@@ -42,6 +48,9 @@ export interface CampaignForm {
 
 export const EMPTY_CAMPAIGN_FORM: CampaignForm = {
   personaId: '',
+  productId: '',
+  formats: [],
+  accountIds: [],
   name: '',
   campaignType: 'PRODUCT_HYPE',
   objective: '',
@@ -62,9 +71,12 @@ export const EMPTY_CAMPAIGN_FORM: CampaignForm = {
   secondaryKpis: '',
 };
 
-export function campaignToForm(campaign: Campaign): CampaignForm {
+export function campaignToForm(campaign: Campaign & { accounts: { accountId: string }[] }): CampaignForm {
   return {
     personaId: campaign.personaId,
+    productId: campaign.productId ?? '',
+    formats: campaign.formats,
+    accountIds: campaign.accounts.map((entry) => entry.accountId),
     name: campaign.name,
     campaignType: campaign.campaignType,
     objective: campaign.objective,
@@ -137,6 +149,9 @@ const OPTIONAL_TEXT = [
 export function campaignPayload(form: CampaignForm, original?: Campaign): Record<string, unknown> {
   const body: Record<string, unknown> = {
     name: form.name.trim(),
+    productId: form.productId || null,
+    formats: form.formats,
+    accountIds: form.accountIds,
     campaignType: form.campaignType,
     objective: form.objective.trim(),
     optimizationTarget: effectiveTarget(form),
@@ -176,22 +191,112 @@ export function DebunkWarning() {
   );
 }
 
+/** Adds or removes one value of a checkbox group. */
+function toggled(values: string[], value: string, on: boolean): string[] {
+  return on ? [...values, value] : values.filter((v) => v !== value);
+}
+
+/** Which of the character's accounts this campaign posts to. */
+function AccountChoice({ form, onChange, accounts }: FormProps & { accounts: PublicAccount[] }) {
+  if (accounts.length === 0) {
+    return (
+      <p className="note" style={{ margin: 0 }}>
+        This persona has no linked accounts yet. Approved posts are exported for you to upload by hand.
+      </p>
+    );
+  }
+  return (
+    <fieldset className="check-group">
+      <legend>Accounts to post to</legend>
+      {accounts.map((account) => (
+        <Check
+          key={account.id}
+          checked={form.accountIds.includes(account.id)}
+          onChange={(on) => onChange({ accountIds: toggled(form.accountIds, account.id, on) })}
+        >
+          {platformLabel(account.platform)} {formatHandle(account.handle)}
+        </Check>
+      ))}
+      <span className="hint">
+        Leave all empty to use any account the product is allowed to use. Picking one here also allows the
+        product to use it.
+      </span>
+    </fieldset>
+  );
+}
+
 export function BasicsFields({
   form,
   onChange,
   original,
   personas,
+  products,
+  accounts,
 }: FormProps & {
+  products: Product[];
+  /** Accounts of the chosen persona; undefined while none is chosen or they are loading. */
+  accounts?: PublicAccount[];
   /** Persona choices; omit when the persona is fixed (editing). */
   personas?: { id: string; name: string; status: string }[];
 }) {
   const canonical = CAMPAIGN_TYPES.slice(0, 4);
   const legacy = CAMPAIGN_TYPES.slice(4);
+  const product = products.find((entry) => entry.id === form.productId);
+  // With a product, these only hold what this campaign says differently.
+  const productFields = (
+    <>
+      <Field label="Target audience">
+        <input
+          value={form.targetAudience}
+          onChange={(e) => onChange({ targetAudience: e.target.value })}
+          placeholder={product ? (product.targetAudience ?? '') : 'parents, students, teachers'}
+        />
+      </Field>
+      <div className="form-row">
+        <Field label="Product or topic name" style={{ flex: 1 }}>
+          <input
+            value={form.productName}
+            onChange={(e) => onChange({ productName: e.target.value })}
+            placeholder={product?.name}
+          />
+        </Field>
+        <Field label="Product URL" style={{ flex: 1 }}>
+          <input
+            value={form.productUrl}
+            onChange={(e) => onChange({ productUrl: e.target.value })}
+            placeholder={product?.url ?? 'https://'}
+          />
+        </Field>
+      </div>
+      <Field label="Product or topic description">
+        <textarea
+          rows={2}
+          value={form.productDescription}
+          onChange={(e) => onChange({ productDescription: e.target.value })}
+          placeholder={product?.description}
+        />
+      </Field>
+    </>
+  );
+  const overrides = [form.targetAudience, form.productName, form.productUrl, form.productDescription].filter((v) =>
+    v.trim(),
+  ).length;
   return (
     <>
+      <Field label="Product" hint="Its facts, brand voice, budget and accounts apply to this campaign.">
+        <select value={form.productId} onChange={(e) => onChange({ productId: e.target.value })}>
+          <option value="">No product</option>
+          {products.map((entry) => (
+            <option key={entry.id} value={entry.id} disabled={entry.status === 'ARCHIVED'}>
+              {entry.name}
+              {entry.status !== 'ACTIVE' ? ` (${label(entry.status).toLowerCase()})` : ''}
+            </option>
+          ))}
+        </select>
+      </Field>
       {personas && (
         <Field label="Persona" required hint="The character that posts for this campaign. It cannot be changed later.">
-          <select value={form.personaId} onChange={(e) => onChange({ personaId: e.target.value })}>
+          <select value={form.personaId} onChange={(e) => onChange({ personaId: e.target.value, accountIds: [] })}>
             <option value="">Select a persona</option>
             {personas.map((persona) => (
               <option key={persona.id} value={persona.id} disabled={persona.status === 'ARCHIVED'}>
@@ -238,24 +343,17 @@ export function BasicsFields({
           placeholder="Get people curious about the app"
         />
       </Field>
-      <Field label="Target audience">
-        <input
-          value={form.targetAudience}
-          onChange={(e) => onChange({ targetAudience: e.target.value })}
-          placeholder="parents, students, teachers"
-        />
-      </Field>
-      <div className="form-row">
-        <Field label="Product or topic name" style={{ flex: 1 }}>
-          <input value={form.productName} onChange={(e) => onChange({ productName: e.target.value })} />
-        </Field>
-        <Field label="Product URL" style={{ flex: 1 }}>
-          <input value={form.productUrl} onChange={(e) => onChange({ productUrl: e.target.value })} placeholder="https://" />
-        </Field>
-      </div>
-      <Field label="Product or topic description">
-        <textarea rows={2} value={form.productDescription} onChange={(e) => onChange({ productDescription: e.target.value })} />
-      </Field>
+      {product ? (
+        <details open={overrides > 0 || undefined}>
+          <summary>Say something different from {product.name} in this campaign ({overrides} set)</summary>
+          <div className="stack" style={{ marginTop: 12 }}>
+            {productFields}
+          </div>
+        </details>
+      ) : (
+        productFields
+      )}
+      {accounts && <AccountChoice form={form} onChange={onChange} accounts={accounts} />}
       <Field
         label="Subject"
         hint={
@@ -294,6 +392,22 @@ export function StrategyFields({ form, onChange }: FormProps) {
   const mission = isMissionType(form.campaignType);
   return (
     <>
+      <fieldset className="check-group">
+        <legend>Kinds of post</legend>
+        {CAMPAIGN_FORMATS.map((format) => (
+          <Check
+            key={format}
+            checked={form.formats.includes(format)}
+            onChange={(on) => onChange({ formats: toggled(form.formats, format, on) })}
+          >
+            {label(format)}
+          </Check>
+        ))}
+        <span className="hint">
+          The campaign takes turns between the ones you tick. Leave all empty for no fixed kind. Teasers and launch
+          posts come from the countdown planner.
+        </span>
+      </fieldset>
       <Field label="Main message" hint="The one idea every post should leave behind.">
         <textarea rows={2} value={form.mainMessage} onChange={(e) => onChange({ mainMessage: e.target.value })} />
       </Field>

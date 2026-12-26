@@ -39,7 +39,7 @@ export class PublishingService {
           );
         }
 
-        const account = await this.accounts.findForPublishing(content.personaId, content.platform);
+        const account = await this.accounts.findForPublishing(content.campaign, content.platform);
         // A refresh failure marks the account EXPIRED and yields null, which
         // routes this publish to manual export instead of failing it.
         const accessToken =
@@ -108,6 +108,7 @@ export class PublishingService {
           create: {
             generatedContentId: content.id,
             platform: provider.platform,
+            accountId: provider.platform === 'MANUAL_EXPORT' ? null : account?.id,
             platformPostId: result.platformPostId,
             platformUrl: result.platformUrl,
             rawResponse: JSON.parse(JSON.stringify(result.rawResponse ?? null)),

@@ -5,6 +5,7 @@ import {
   AGGRESSION_LEVELS,
   CADENCE_TYPES,
   CAMPAIGN_TYPES,
+  CONTENT_FORMATS,
   CONTENT_TYPES,
   DIRECTNESS_LEVELS,
   MISSION_OPTIMIZATION_TARGETS,
@@ -17,10 +18,14 @@ import {
   type OptimizationTarget,
 } from '@hype/core';
 import type { AppContext } from '../context.js';
-import { HttpError } from '../lib/errors.js';
+import { HttpError, badRequest, conflict as conflictError } from '../lib/errors.js';
+import { GenerationService } from '../services/generation-service.js';
+import { ProductService, subjectKey } from '../services/product-service.js';
 
 const CampaignBody = z.object({
   personaId: z.string().min(1),
+  productId: z.string().min(1).nullable().optional(),
+  formats: z.array(z.enum(CONTENT_FORMATS)).optional(),
   name: z.string().min(1),
   campaignType: z.enum(CAMPAIGN_TYPES).default('CUSTOM'),
   objective: z.string().default(''),
@@ -57,6 +62,9 @@ const GuardrailBody = z.object({
     .default({ allowCompetitorMentions: false, names: [] }),
 });
 
+/** Exact accounts to post to; empty means any account the product may use. */
+const AccountIds = z.array(z.string().min(1)).optional();
+
 /**
  * Learning-loop constraint (build-spec section 2.7): mission campaign types must
  * not optimize for raw engagement/reach. Returns the resolved target or
@@ -78,6 +86,29 @@ function resolveOptimizationTarget(
 }
 
 export function campaignRoutes(ctx: AppContext) {
+  /**
+   * Checks the accounts an operator picked for a campaign. Picking one is an
+   * explicit choice, so it also allows the campaign's product to use it.
+   */
+  async function pickAccounts(personaId: string, productId: string | null, accountIds: string[]) {
+    const ids = [...new Set(accountIds)];
+    const found = await ctx.prisma.platformAccount.count({ where: { id: { in: ids }, personaId } });
+    if (found !== ids.length) {
+      throw badRequest('A campaign can only post to accounts of its own character.');
+    }
+    if (productId) {
+      await ctx.prisma.productAccount.createMany({
+        data: ids.map((accountId) => ({ productId, accountId })),
+        skipDuplicates: true,
+      });
+    }
+    return ids.map((accountId) => ({ accountId }));
+  }
+
+  /** The name a product lends to the coordination check. */
+  const productFor = (productId: string | null | undefined) =>
+    productId ? ctx.prisma.product.findUniqueOrThrow({ where: { id: productId } }) : null;
+
   /** section 2.4: a different persona may not run an ACTIVE campaign on the same subject. */
   async function findSubjectConflict(
     personaId: string,
@@ -91,20 +122,24 @@ export function campaignRoutes(ctx: AppContext) {
         status: 'ACTIVE',
         ...(excludeCampaignId ? { id: { not: excludeCampaignId } } : {}),
       },
-      select: { subject: true, productName: true, persona: { select: { name: true } } },
+      select: {
+        subject: true,
+        productName: true,
+        product: { select: { name: true } },
+        persona: { select: { name: true } },
+      },
     });
-    return overlapping.find(
-      (c) => (c.subject ?? c.productName ?? '').trim().toLowerCase() === subject,
-    );
+    return overlapping.find((c) => subjectKey(c) === subject);
   }
 
   return async function routes(app: FastifyInstance) {
     app.get('/campaigns', async (request) => {
-      const { personaId } = request.query as { personaId?: string };
+      const { personaId, productId } = request.query as { personaId?: string; productId?: string };
       return ctx.prisma.campaign.findMany({
-        where: personaId ? { personaId } : undefined,
+        where: { ...(personaId ? { personaId } : {}), ...(productId ? { productId } : {}) },
         include: {
           persona: { select: { name: true, slug: true } },
+          product: { select: { id: true, name: true } },
           schedules: true,
           _count: { select: { generatedContent: true } },
           generatedContent: {
@@ -120,6 +155,8 @@ export function campaignRoutes(ctx: AppContext) {
       const raw = (request.body ?? {}) as Record<string, unknown>;
       const guardrails = raw.guardrails ? GuardrailBody.parse(raw.guardrails) : undefined;
       const campaign = CampaignBody.parse(raw);
+      const accountIds = AccountIds.parse(raw.accountIds);
+      const product = await productFor(campaign.productId);
       const optimizationTarget = resolveOptimizationTarget(
         campaign.campaignType,
         campaign.optimizationTarget,
@@ -127,7 +164,7 @@ export function campaignRoutes(ctx: AppContext) {
 
       // Coordination guardrail (section 2.4): a different persona may not run an
       // ACTIVE campaign on the same subject at the same time.
-      const subject = (campaign.subject ?? campaign.productName ?? '').trim().toLowerCase();
+      const subject = subjectKey({ ...campaign, product });
       const conflict = await findSubjectConflict(campaign.personaId, subject);
       if (conflict) {
         return reply.code(409).send({
@@ -135,9 +172,13 @@ export function campaignRoutes(ctx: AppContext) {
         });
       }
 
+      const accounts = accountIds
+        ? await pickAccounts(campaign.personaId, campaign.productId ?? null, accountIds)
+        : [];
       const created = await ctx.prisma.campaign.create({
         data: {
           ...campaign,
+          accounts: { create: accounts },
           optimizationTarget,
           slug: slugify(campaign.name),
           guardrailConfig: guardrails
@@ -158,15 +199,26 @@ export function campaignRoutes(ctx: AppContext) {
       const { id } = request.params as { id: string };
       return ctx.prisma.campaign.findUniqueOrThrow({
         where: { id },
-        include: { persona: true, guardrailConfig: true, sources: true, schedules: true },
+        include: {
+          persona: true,
+          product: true,
+          accounts: { select: { accountId: true } },
+          guardrailConfig: true,
+          sources: true,
+          schedules: true,
+        },
       });
     });
 
     app.patch('/campaigns/:id', async (request, reply) => {
       const { id } = request.params as { id: string };
-      const { guardrails, ...rest } = (request.body ?? {}) as Record<string, unknown> & {
+      const { guardrails, accountIds: rawAccountIds, ...rest } = (request.body ?? {}) as Record<
+        string,
+        unknown
+      > & {
         guardrails?: z.infer<typeof GuardrailBody>;
       };
+      const accountIds = AccountIds.parse(rawAccountIds);
       // Optional fields accept null (or an empty string) to clear them.
       const clearableText = z
         .string()
@@ -194,13 +246,21 @@ export function campaignRoutes(ctx: AppContext) {
         .parse(rest);
       // section 2.4 re-check on reactivation or subject/product change - pausing a
       // conflicting campaign and reactivating it later must not slip through.
-      if (body.status === 'ACTIVE' || body.subject !== undefined || body.productName !== undefined) {
+      if (
+        body.status === 'ACTIVE' ||
+        body.subject !== undefined ||
+        body.productName !== undefined ||
+        body.productId !== undefined
+      ) {
         const existing = await ctx.prisma.campaign.findUniqueOrThrow({ where: { id } });
         const willBeActive = (body.status ?? existing.status) === 'ACTIVE';
         if (willBeActive) {
-          const subject = ((body.subject ?? existing.subject) ?? (body.productName ?? existing.productName) ?? '')
-            .trim()
-            .toLowerCase();
+          // A field that was sent wins even when it was cleared to null.
+          const subject = subjectKey({
+            subject: body.subject === undefined ? existing.subject : body.subject,
+            productName: body.productName === undefined ? existing.productName : body.productName,
+            product: await productFor(body.productId === undefined ? existing.productId : body.productId),
+          });
           const conflict = await findSubjectConflict(existing.personaId, subject, id);
           if (conflict) {
             return reply.code(409).send({
@@ -239,9 +299,15 @@ export function campaignRoutes(ctx: AppContext) {
           },
         });
       }
+      let accounts: { accountId: string }[] | undefined;
+      if (accountIds) {
+        const existing = await ctx.prisma.campaign.findUniqueOrThrow({ where: { id } });
+        const productId = body.productId === undefined ? existing.productId : body.productId;
+        accounts = await pickAccounts(existing.personaId, productId, accountIds);
+      }
       return ctx.prisma.campaign.update({
         where: { id },
-        data: body,
+        data: { ...body, ...(accounts ? { accounts: { deleteMany: {}, create: accounts } } : {}) },
         include: { guardrailConfig: true },
       });
     });
@@ -311,6 +377,67 @@ export function campaignRoutes(ctx: AppContext) {
         data: { campaignId: id, ...body, nextRunAt: new Date() },
       });
       return reply.code(201).send(schedule);
+    });
+
+    // A run-up to launch day: one draft per platform for each chosen day, each
+    // with its publish time set. Every draft still waits for approval.
+    app.post('/campaigns/:id/countdown', async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const body = z
+        .object({
+          launchAt: z.coerce.date(),
+          daysBefore: z.array(z.number().int().min(0).max(60)).min(1).max(10),
+          targets: z
+            .array(
+              z.object({
+                platform: z.enum(PLATFORMS),
+                contentType: z.enum(['SHORT_VIDEO', 'TEXT_POST', 'THREAD']),
+              }),
+            )
+            .min(1)
+            .max(6),
+        })
+        .parse(request.body);
+      const campaign = await ctx.prisma.campaign.findUniqueOrThrow({
+        where: { id },
+        include: { persona: true, product: true },
+      });
+      if (campaign.campaignType === 'DEBUNK') {
+        throw conflictError('DEBUNK campaigns cannot run a countdown: a human picks every debunk topic.');
+      }
+      // Checked up front: the drafts are made in the background, where the
+      // operator would only find these problems in the job log.
+      for (const [what, entity] of [['Campaign', campaign], ['Persona', campaign.persona], ['Product', campaign.product]] as const) {
+        if (entity && entity.status !== 'ACTIVE') {
+          throw conflictError(`${what} ${entity.name} is ${entity.status}, not ACTIVE.`);
+        }
+      }
+      await new ProductService(ctx).assertWithinBudget(campaign.product);
+
+      const now = Date.now();
+      const days = [...new Set(body.daysBefore)].sort((a, b) => b - a);
+      const slots = days.map((day) => ({ day, at: new Date(body.launchAt.getTime() - day * 86_400_000) }));
+      const upcoming = slots.filter((slot) => slot.at.getTime() > now);
+      if (upcoming.length === 0) throw badRequest('Every day in this countdown is already in the past.');
+
+      const generation = new GenerationService(ctx);
+      for (const slot of upcoming) {
+        for (const target of body.targets) {
+          const job = {
+            campaignId: id,
+            ...target,
+            format: slot.day === 0 ? ('LAUNCH' as const) : ('TEASER' as const),
+            scheduledFor: slot.at,
+            launchAt: body.launchAt,
+          };
+          if (ctx.dispatcher) await ctx.dispatcher.enqueueGenerate(job);
+          else await generation.generate(job);
+        }
+      }
+      return reply.code(202).send({
+        drafts: upcoming.length * body.targets.length,
+        skippedDays: slots.filter((slot) => !upcoming.includes(slot)).map((slot) => slot.day),
+      });
     });
 
     app.patch('/campaigns/:id/schedules/:scheduleId', async (request) => {

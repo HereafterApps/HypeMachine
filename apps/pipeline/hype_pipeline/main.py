@@ -91,7 +91,9 @@ def generate(request: GenerateRequest) -> GenerateResponse:
     )
     user_prompt = build_generation_prompt(
         campaign_context=campaign_context,
-        platform_context=build_platform_context(request.platform, request.contentType),
+        platform_context=build_platform_context(
+            request.platform, request.contentType, request.contentFormat, request.formatNotes
+        ),
         output_kind=request.outputKind,
         include_plug=request.includePlug,
         extra_instructions=request.extraInstructions,

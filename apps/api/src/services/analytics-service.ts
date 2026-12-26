@@ -41,7 +41,7 @@ export class AnalyticsService {
       const posts = await this.ctx.prisma.publishedPost.findMany({
         // Manual exports have no API to ask; their metrics are entered by hand.
         where: { status: 'LIVE', platform: { not: 'MANUAL_EXPORT' } },
-        include: { generatedContent: { select: { personaId: true } } },
+        include: { account: true, generatedContent: { select: { campaign: true } } },
       });
       let fetched = 0;
       let failed = 0;
@@ -49,10 +49,10 @@ export class AnalyticsService {
       for (const post of posts) {
         const provider = this.ctx.publishing.get(post.platform);
         if (!provider) continue;
-        const account = await this.accounts.findForPublishing(
-          post.generatedContent.personaId,
-          post.platform,
-        );
+        // Posts from before accounts were recorded fall back to the campaign's account.
+        const account =
+          post.account ??
+          (await this.accounts.findForPublishing(post.generatedContent.campaign, post.platform));
         const accessToken = account ? await this.accounts.getAccessToken(account) : null;
         if (!accessToken) {
           skipped++; // account disconnected or expired: nothing to authenticate with

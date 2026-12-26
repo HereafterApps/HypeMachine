@@ -9,6 +9,8 @@ import {
   type CampaignDetail,
   type ContentItem,
   type Insight,
+  type ProductListItem,
+  type PublicAccount,
 } from '../api';
 import { InsightList, Stat } from '../components/AnalyticsView';
 import {
@@ -23,6 +25,7 @@ import {
   type CampaignForm,
   type GuardrailForm,
 } from '../components/CampaignFields';
+import { CampaignCountdown } from '../components/CampaignCountdown';
 import { CampaignGenerate } from '../components/CampaignGenerate';
 import { CampaignSchedules } from '../components/CampaignSchedules';
 import { CampaignSources } from '../components/CampaignSources';
@@ -43,6 +46,11 @@ export function CampaignDashboardPage() {
 /** Edit basics and strategy (PATCH /campaigns/:id). */
 function SettingsTab({ campaign, onSaved }: { campaign: CampaignDetail; onSaved: () => void }) {
   const [form, setForm] = useState<CampaignForm>(() => campaignToForm(campaign));
+  const products = useLoad(() => api.get<ProductListItem[]>('/products'));
+  const accounts = useLoad(
+    () => api.get<PublicAccount[]>(`/personas/${campaign.personaId}/accounts`),
+    [campaign.personaId],
+  );
   const save = useAction();
   const patch = (changes: Partial<CampaignForm>) => setForm((current) => ({ ...current, ...changes }));
 
@@ -68,7 +76,14 @@ function SettingsTab({ campaign, onSaved }: { campaign: CampaignDetail; onSaved:
     <div className="stack" style={{ maxWidth: 860 }}>
       <div className="card stack">
         <div className="card-title">Basics</div>
-        <BasicsFields form={form} onChange={patch} original={campaign} />
+        <ErrorBox message={products.error ?? accounts.error} />
+        <BasicsFields
+          form={form}
+          onChange={patch}
+          original={campaign}
+          products={products.data ?? (campaign.product ? [campaign.product] : [])}
+          accounts={accounts.data ?? undefined}
+        />
       </div>
       <div className="card stack">
         <div className="card-title">Strategy</div>
@@ -224,6 +239,11 @@ function CampaignView({ id }: { id: string }) {
         <div>
           <div className="crumbs">
             <Link to="/campaigns">Campaigns</Link> /{' '}
+            {campaign.product && (
+              <>
+                <Link to={`/products/${campaign.product.id}`}>{campaign.product.name}</Link> /{' '}
+              </>
+            )}
             <Link to={`/personas/${campaign.personaId}`}>{campaign.persona.name}</Link>
           </div>
           <h1>{campaign.name}</h1>
@@ -271,6 +291,12 @@ function CampaignView({ id }: { id: string }) {
         <div className="warnbox">This campaign is paused: schedules do not run and nothing can be generated until it is resumed.</div>
       )}
       {campaign.status === 'ARCHIVED' && <div className="warnbox">This campaign is archived. Restore it to use it again.</div>}
+      {campaign.product && campaign.product.status !== 'ACTIVE' && (
+        <div className="warnbox">
+          The product <Link to={`/products/${campaign.product.id}`}>{campaign.product.name}</Link> is{' '}
+          {label(campaign.product.status).toLowerCase()}, so this campaign cannot generate.
+        </div>
+      )}
       {campaign.persona.status !== 'ACTIVE' && (
         <div className="warnbox">
           The persona <Link to={`/personas/${campaign.personaId}`}>{campaign.persona.name}</Link> is{' '}
@@ -334,7 +360,12 @@ function CampaignView({ id }: { id: string }) {
 
       {tab === 'settings' && <SettingsTab campaign={campaign} onSaved={campaignLoad.refresh} />}
       {tab === 'guardrails' && <GuardrailsTab campaign={campaign} onSaved={campaignLoad.refresh} />}
-      {tab === 'schedules' && <CampaignSchedules campaign={campaign} onChanged={campaignLoad.refresh} />}
+      {tab === 'schedules' && (
+        <>
+          <CampaignSchedules campaign={campaign} onChanged={campaignLoad.refresh} />
+          {campaign.campaignType !== 'DEBUNK' && <CampaignCountdown campaign={campaign} onPlanned={reloadActivity} />}
+        </>
+      )}
       {tab === 'sources' && <CampaignSources campaign={campaign} onChanged={campaignLoad.refresh} />}
     </>
   );

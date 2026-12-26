@@ -145,6 +145,7 @@ class CampaignContext(BaseModel):
     plugPercentage: Optional[int] = None
     mainMessage: Optional[str] = None
     productLine: Optional[str] = None
+    brandVoice: Optional[str] = None
     sources: list[CampaignSource] = []
     learnings: list[str] = []
 
@@ -163,6 +164,8 @@ class GenerateRequest(BaseModel):
     policy: GuardrailPolicy
     includePlug: Optional[bool] = None
     extraInstructions: Optional[str] = None
+    contentFormat: Optional[str] = None
+    formatNotes: Optional[str] = None
     recentSummaries: list[str] = []
     recentTexts: list[str] = []
 

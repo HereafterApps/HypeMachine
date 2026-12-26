@@ -1,9 +1,10 @@
 import parser from 'cron-parser';
-import type { ContentType, Platform } from '@hype/db';
+import type { ContentFormat, ContentType, Platform } from '@hype/db';
 import type { AppContext, JobDispatcher } from '../context.js';
 import { GenerationService } from '../services/generation-service.js';
 import { PublishingService } from '../services/publishing-service.js';
 import { AnalyticsService } from '../services/analytics-service.js';
+import { ProductService } from '../services/product-service.js';
 import { VideoService } from '../services/video-service.js';
 import { createQueueDriver, type QueueDriver } from './driver.js';
 
@@ -12,6 +13,9 @@ export interface GenerateJobData {
   platform: Platform;
   contentType: ContentType;
   scheduleId?: string;
+  format?: ContentFormat;
+  scheduledFor?: Date;
+  launchAt?: Date;
 }
 
 export interface PublishJobData {
@@ -24,6 +28,9 @@ export interface VideoJobData {
 
 /** Max unreviewed items per campaign before generation pauses (section 10). */
 const APPROVAL_BACKLOG_LIMIT = 20;
+
+/** Campaigns without a product (civic explainers, debunks) are never held back by one. */
+const PRODUCT_ACTIVE = { OR: [{ productId: null }, { product: { status: 'ACTIVE' as const } }] };
 
 /** Wall-clock hour in an IANA timezone (falls back to UTC on bad tz). */
 function hourInTimezone(date: Date, timezone: string): number {
@@ -66,6 +73,7 @@ export class JobSystem implements JobDispatcher {
   private readonly publishing: PublishingService;
   private readonly analytics: AnalyticsService;
   private readonly video: VideoService;
+  private readonly products: ProductService;
 
   constructor(
     private readonly ctx: AppContext,
@@ -76,9 +84,16 @@ export class JobSystem implements JobDispatcher {
     this.publishing = new PublishingService(ctx);
     this.analytics = new AnalyticsService(ctx);
     this.video = new VideoService(ctx);
+    this.products = new ProductService(ctx);
 
     this.driver.process('scheduler', async () => this.tick());
-    this.driver.process('generate', async (data: GenerateJobData) => this.generation.generate(data), 2);
+    this.driver.process('generate', async (data: GenerateJobData) =>
+      this.generation.generate({
+        ...data,
+        // Redis stores job data as JSON, which turns dates into strings.
+        scheduledFor: data.scheduledFor && new Date(data.scheduledFor),
+        launchAt: data.launchAt && new Date(data.launchAt),
+      }), 2);
     this.driver.process('publish', async (data: PublishJobData) => this.publishing.publish(data.contentId), 2);
     this.driver.process('video', async (data: VideoJobData) => this.video.render(data.contentId), 1);
     this.driver.process('analytics', async () => {
@@ -134,9 +149,10 @@ export class JobSystem implements JobDispatcher {
           persona: { status: 'ACTIVE' },
           // Campaigns stop generating past their end date (disposable missions).
           OR: [{ endDate: null }, { endDate: { gte: now } }],
+          AND: [PRODUCT_ACTIVE],
         },
       },
-      include: { campaign: true },
+      include: { campaign: { include: { product: true } } },
     });
 
     let generated = 0;
@@ -145,7 +161,10 @@ export class JobSystem implements JobDispatcher {
       // One broken row (bad cron/timezone) must never brick the whole tick:
       // deactivate it, log, and keep going.
       try {
-        const skip = await this.shouldSkip(schedule, now, backlogByCampaign);
+        // Over budget is a quiet skip, not an error: the schedule resumes next month.
+        const skip =
+          (await this.shouldSkip(schedule, now, backlogByCampaign)) ||
+          (await this.products.isOverBudget(schedule.campaign.product));
         const nextRunAt = computeNextRun(schedule, now);
         await this.ctx.prisma.contentSchedule.update({
           where: { id: schedule.id },
@@ -179,8 +198,8 @@ export class JobSystem implements JobDispatcher {
       where: {
         status: 'SCHEDULED',
         scheduledFor: { lte: now },
-        // Pausing a campaign or persona pauses its scheduled publishes too.
-        campaign: { status: 'ACTIVE', persona: { status: 'ACTIVE' } },
+        // Pausing a product, campaign or persona pauses its scheduled publishes too.
+        campaign: { status: 'ACTIVE', persona: { status: 'ACTIVE' }, ...PRODUCT_ACTIVE },
       },
       select: { id: true },
     });

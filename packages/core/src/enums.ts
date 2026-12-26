@@ -152,6 +152,7 @@ export const PLATFORMS = [
   'LINKEDIN',
   'WHATSAPP',
   'DISCORD',
+  'TELEGRAM',
   'MANUAL_EXPORT',
 ] as const;
 export type Platform = (typeof PLATFORMS)[number];
@@ -171,6 +172,21 @@ export const CONTENT_TYPES = [
   'WHATSAPP_MESSAGE',
 ] as const;
 export type ContentType = (typeof CONTENT_TYPES)[number];
+
+/**
+ * What kind of show a piece of content is (HYPE_AVENUES.md, section 2).
+ * Only formats one disclosed character can make alone. Debates and skits need
+ * several characters, and customer reviews must come from real customers.
+ */
+export const CONTENT_FORMATS = [
+  'CHARACTER_SHOW',
+  'EXPLAINER',
+  'QA',
+  'STORY',
+  'TEASER',
+  'LAUNCH',
+] as const;
+export type ContentFormat = (typeof CONTENT_FORMATS)[number];
 
 export const CONTENT_STATUSES = [
   'DRAFT_GENERATED',
