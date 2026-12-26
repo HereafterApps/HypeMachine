@@ -155,6 +155,9 @@ enum ContentFormat {
   STORY
   TEASER
   LAUNCH
+  // Two characters in one video.
+  DEBATE
+  SKIT
 }
 
 enum ContentType {
@@ -257,9 +260,11 @@ model Persona {
   owner            User               @relation(fields: [ownerId], references: [id])
   memories         PersonaMemory[]
   assets           PersonaAsset[]
-  campaigns        Campaign[]
+  campaigns        Campaign[]         @relation("CampaignHost")
+  guestCampaigns   Campaign[]         @relation("CampaignGuest")
   platformAccounts PlatformAccount[]
-  generatedContent GeneratedContent[]
+  generatedContent GeneratedContent[] @relation("ContentHost")
+  guestContent     GeneratedContent[] @relation("ContentGuest")
   insights         LearningInsight[]
 
   @@index([ownerId, status])
@@ -395,10 +400,14 @@ model Campaign {
   endDate            DateTime?
   // Content formats this campaign rotates through; empty = free choice.
   formats            ContentFormat[]    @default([])
+  // Second character for DEBATE and SKIT videos. Posts still go out only on
+  // the campaign persona's own accounts.
+  guestPersonaId     String?
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 
-  persona          Persona            @relation(fields: [personaId], references: [id], onDelete: Cascade)
+  persona          Persona            @relation("CampaignHost", fields: [personaId], references: [id], onDelete: Cascade)
+  guestPersona     Persona?           @relation("CampaignGuest", fields: [guestPersonaId], references: [id], onDelete: SetNull)
   product          Product?           @relation(fields: [productId], references: [id], onDelete: Restrict)
   accounts         CampaignAccount[]
   sources          CampaignSource[]
@@ -504,6 +513,8 @@ model GeneratedContent {
   platform           Platform
   contentType        ContentType
   format             ContentFormat?
+  // Second character in this item, kept even if the campaign's guest changes.
+  guestPersonaId     String?
   status             ContentStatus  @default(DRAFT_GENERATED)
   title              String?
   hook               String?
@@ -523,7 +534,8 @@ model GeneratedContent {
   createdAt          DateTime       @default(now())
   updatedAt          DateTime       @updatedAt
 
-  persona       Persona        @relation(fields: [personaId], references: [id], onDelete: Cascade)
+  persona       Persona        @relation("ContentHost", fields: [personaId], references: [id], onDelete: Cascade)
+  guestPersona  Persona?       @relation("ContentGuest", fields: [guestPersonaId], references: [id], onDelete: SetNull)
   campaign      Campaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   videoAsset    VideoAsset?
   approvals     Approval[]

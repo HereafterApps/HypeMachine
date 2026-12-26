@@ -1,3 +1,4 @@
+import { contentDisclosure } from '@hype/core';
 import { contentTypeForKey } from '@hype/storage';
 import { PublishError, type MediaFile, type PublishInput } from '@hype/publishing';
 import type { AppContext } from '../context.js';
@@ -24,7 +25,7 @@ export class PublishingService {
       async () => {
         const content = await this.ctx.prisma.generatedContent.findUniqueOrThrow({
           where: { id: contentId },
-          include: { persona: true, campaign: true, videoAsset: true },
+          include: { persona: true, guestPersona: true, campaign: true, videoAsset: true },
         });
         // Atomic claim: concurrent publish attempts (route vs scheduler, or
         // queue retries) cannot double-post. FAILED is claimable so a
@@ -62,7 +63,7 @@ export class PublishingService {
           video: await this.loadMedia(content.videoAsset?.finalVideoUrl, 'video'),
           thumbnail: await this.loadMedia(content.videoAsset?.thumbnailUrl, 'thumbnail'),
           subtitles: await this.loadMedia(content.videoAsset?.subtitlesUrl, 'subtitles'),
-          disclosureText: content.persona.disclosureText,
+          disclosureText: contentDisclosure(content),
           accountHandle: account?.handle ?? null,
           accountExternalId: account?.externalId ?? null,
           accessToken,

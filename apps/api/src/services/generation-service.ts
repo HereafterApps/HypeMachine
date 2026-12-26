@@ -1,5 +1,5 @@
-import type { GuardrailResult } from '@hype/core';
-import type { Campaign, ContentFormat, ContentType, GeneratedContent, Platform, Product } from '@hype/db';
+import { isDuoFormat, isMissionCampaignType, parseDialogue, type GuardrailResult } from '@hype/core';
+import type { Campaign, ContentFormat, ContentType, GeneratedContent, Persona, Platform, Product } from '@hype/db';
 import type { AppContext } from '../context.js';
 import type { PipelineUsage } from '../lib/pipeline-client.js';
 import { conflict } from '../lib/errors.js';
@@ -42,6 +42,34 @@ const PLUG_TARGETS: Record<string, number | null> = {
   OCCASIONAL: 30,
   RARE: 10,
 };
+
+function personaContext(persona: Persona, memories: { type: string; content: string }[] = []) {
+  return {
+    name: persona.name,
+    backstory: persona.backstory,
+    worldview: persona.worldview,
+    speakingStyle: persona.speakingStyle,
+    tone: persona.tone,
+    humorStyle: persona.humorStyle,
+    disclosureText: persona.disclosureText,
+    memoryHighlights: memories.map((m) => ({ type: m.type, content: m.content })),
+  };
+}
+
+/** A script nobody can voice goes back for an edit instead of failing later in the render. */
+function withDialogueCheck(
+  guardrails: GuardrailResult,
+  script: string,
+  names: [string, string],
+): GuardrailResult {
+  try {
+    parseDialogue(script, names);
+    return guardrails;
+  } catch (error) {
+    const problem = error instanceof Error ? error.message : String(error);
+    return { ...guardrails, passed: false, requiredEdits: [...guardrails.requiredEdits, problem] };
+  }
+}
 
 /**
  * Orchestrates content generation: loads context from the DB, delegates
@@ -95,7 +123,7 @@ export class GenerationService {
     }
     const campaign = await this.ctx.prisma.campaign.findUniqueOrThrow({
       where: { id: request.campaignId },
-      include: { persona: true, product: true, guardrailConfig: true, sources: true },
+      include: { persona: true, guestPersona: true, product: true, guardrailConfig: true, sources: true },
     });
     if (campaign.status !== 'ACTIVE') {
       throw new Error(`Campaign ${campaign.slug} is ${campaign.status}, not ACTIVE.`);
@@ -129,7 +157,8 @@ export class GenerationService {
     const inherited = inheritedFields(campaign);
     const format = REPLY_TYPES.includes(request.contentType)
       ? null
-      : (request.format ?? (await this.nextFormat(campaign)));
+      : (request.format ?? (await this.nextFormat(campaign, request.contentType)));
+    const guest = isDuoFormat(format) ? this.requireGuest(campaign, request.contentType) : null;
 
     const learnings = await this.ctx.prisma.learningInsight.findMany({
       where: { campaignId: campaign.id },
@@ -160,16 +189,8 @@ export class GenerationService {
       outputKind: request.contentType,
       platform: request.platform,
       contentType: request.contentType,
-      persona: {
-        name: campaign.persona.name,
-        backstory: campaign.persona.backstory,
-        worldview: campaign.persona.worldview,
-        speakingStyle: campaign.persona.speakingStyle,
-        tone: campaign.persona.tone,
-        humorStyle: campaign.persona.humorStyle,
-        disclosureText: campaign.persona.disclosureText,
-        memoryHighlights: memories.map((m) => ({ type: m.type, content: m.content })),
-      },
+      persona: personaContext(campaign.persona, memories),
+      guest: guest ? personaContext(guest) : null,
       campaign: {
         name: campaign.name,
         campaignType: campaign.campaignType,
@@ -200,7 +221,10 @@ export class GenerationService {
       ),
     });
 
-    const { fields, plugType, guardrails, usage } = generated;
+    const { fields, plugType, usage } = generated;
+    const guardrails = guest
+      ? withDialogueCheck(generated.guardrails, fields.script ?? '', [campaign.persona.name, guest.name])
+      : generated.guardrails;
     const content = await this.ctx.prisma.generatedContent.create({
       data: {
         personaId: campaign.personaId,
@@ -208,6 +232,7 @@ export class GenerationService {
         platform: request.platform,
         contentType: request.contentType,
         format,
+        guestPersonaId: guest?.id ?? null,
         status: guardrails.passed ? 'PENDING_APPROVAL' : 'NEEDS_EDIT',
         title: fields.title,
         hook: fields.hook,
@@ -289,16 +314,36 @@ export class GenerationService {
     }
   }
 
+  /**
+   * The second character for a DEBATE or SKIT. The coordination check above
+   * still covers them: a guest with a campaign of their own on this subject
+   * would be two accounts pushing one message, and is refused.
+   */
+  private requireGuest(campaign: Campaign & { guestPersona: Persona | null }, contentType: ContentType): Persona {
+    if (contentType !== 'SHORT_VIDEO') {
+      throw conflict('Debates and skits need two characters, so they can only be short videos.');
+    }
+    if (isMissionCampaignType(campaign.campaignType)) {
+      throw conflict(`${campaign.campaignType} campaigns cannot use debates or skits.`);
+    }
+    const guest = campaign.guestPersona;
+    if (!guest) throw conflict('Debates and skits need a second character. Choose one in the campaign settings.');
+    if (guest.status !== 'ACTIVE') throw conflict(`Persona ${guest.name} is ${guest.status}, not ACTIVE.`);
+    return guest;
+  }
+
   /** The campaign format that has waited longest, so a schedule cycles through all of them. */
-  private async nextFormat(campaign: Campaign): Promise<ContentFormat | null> {
-    if (campaign.formats.length === 0) return null;
+  private async nextFormat(campaign: Campaign, contentType: ContentType): Promise<ContentFormat | null> {
+    // Two characters can only share a video, so text posts take turns between the rest.
+    const formats = campaign.formats.filter((f) => contentType === 'SHORT_VIDEO' || !isDuoFormat(f));
+    if (formats.length === 0) return null;
     const used = await this.ctx.prisma.generatedContent.groupBy({
       by: ['format'],
-      where: { campaignId: campaign.id, format: { in: campaign.formats } },
+      where: { campaignId: campaign.id, format: { in: formats } },
       _max: { createdAt: true },
     });
     const lastUsed = new Map(used.map((row) => [row.format, row._max.createdAt?.getTime() ?? 0]));
-    return [...campaign.formats].sort((a, b) => (lastUsed.get(a) ?? 0) - (lastUsed.get(b) ?? 0))[0]!;
+    return formats.sort((a, b) => (lastUsed.get(a) ?? 0) - (lastUsed.get(b) ?? 0))[0]!;
   }
 
   /** Facts only the database knows: the episode number, the days left to launch. */

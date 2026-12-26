@@ -237,6 +237,16 @@ export function buildRenderPlan(timeline: VideoTimeline, options: RenderPlanOpti
   // ---- audio: every output carries a stereo track, silent if need be
   if (timeline.audio.useBaseAudio && timeline.base.kind === 'video') {
     chains.push(`[${baseIndex}:a]${AUDIO_FORMAT},apad[voice]`);
+  } else if (timeline.audio.voiceParts?.length) {
+    const parts = timeline.audio.voiceParts.map((part, position) => {
+      const index = addInput('-i', resolve(part.path));
+      const delay = Math.round(part.startSec * 1000);
+      chains.push(`[${index}:a]${AUDIO_FORMAT},adelay=${delay}:all=1[turn${position}]`);
+      return `[turn${position}]`;
+    });
+    // normalize=0: turns do not overlap, so none may be turned down for the others.
+    const mix = `amix=inputs=${parts.length}:duration=longest:dropout_transition=0:normalize=0,`;
+    chains.push(`${parts.join('')}${parts.length > 1 ? mix : ''}apad[voice]`);
   } else if (timeline.audio.voicePath) {
     const index = addInput('-i', resolve(timeline.audio.voicePath));
     chains.push(`[${index}:a]${AUDIO_FORMAT},apad[voice]`);

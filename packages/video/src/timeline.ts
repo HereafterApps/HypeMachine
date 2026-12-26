@@ -9,6 +9,7 @@ import {
   VideoPipelineError,
   type AspectRatio,
   type BrollShot,
+  type CaptionCue,
   type TimelineBase,
   type TimelineOverlay,
   type VideoTimeline,
@@ -112,6 +113,48 @@ export function planBrollOverlays(
   return plan;
 }
 
+/** One spoken turn of a two-character video, already placed on the timeline. */
+export interface DialogueTurn {
+  speaker: 0 | 1;
+  name: string;
+  text: string;
+  startSec: number;
+  endSec: number;
+  audioPath: string | null;
+}
+
+/** Captions for each turn, timed inside that turn so they never drift from the voice. */
+function dialogueCues(turns: readonly DialogueTurn[]): CaptionCue[] {
+  return turns
+    .flatMap((turn) =>
+      buildCaptionCues(turn.text, turn.endSec - turn.startSec).map((cue) => ({
+        ...cue,
+        startSec: turn.startSec + cue.startSec,
+        endSec: turn.startSec + cue.endSec,
+        speaker: turn.name,
+      })),
+    )
+    .map((cue, position) => ({ ...cue, index: position + 1 }));
+}
+
+/** Full-screen cuts to the second character while they talk; the first one is the base layer. */
+export function speakerCuts(turns: readonly DialogueTurn[], guestPath: string, durationSec: number): TimelineOverlay[] {
+  return turns.flatMap((turn, position) =>
+    turn.speaker === 1
+      ? [
+          {
+            path: guestPath,
+            media: isImagePath(guestPath) ? ('image' as const) : ('video' as const),
+            startSec: turn.startSec,
+            // Holds through the short pause before the next turn.
+            endSec: turns[position + 1]?.startSec ?? durationSec,
+            description: `${turn.name} talking`,
+          },
+        ]
+      : [],
+  );
+}
+
 export interface TimelineInput {
   aspectRatio: AspectRatio;
   /** Full length of the video. */
@@ -119,6 +162,8 @@ export interface TimelineInput {
   /** Length of the spoken audio the captions are spread over; defaults to the full length. */
   speechDurationSec?: number;
   script: string;
+  /** Set for a two-character video; replaces `script` and `voicePath`. */
+  turns?: readonly DialogueTurn[];
   disclosureText: string;
   base: TimelineBase;
   overlays?: TimelineOverlay[];
@@ -139,9 +184,16 @@ export function buildVideoTimeline(input: TimelineInput): VideoTimeline {
     durationSec: input.durationSec,
     base: input.base,
     overlays: input.overlays ?? [],
-    captions: buildCaptionCues(input.script, speechSec),
+    captions: input.turns ? dialogueCues(input.turns) : buildCaptionCues(input.script, speechSec),
     audio: {
       voicePath: input.voicePath ?? null,
+      ...(input.turns
+        ? {
+            voiceParts: input.turns.flatMap((turn) =>
+              turn.audioPath ? [{ path: turn.audioPath, startSec: turn.startSec }] : [],
+            ),
+          }
+        : {}),
       useBaseAudio: input.useBaseAudio ?? false,
       musicPath: input.musicPath ?? null,
       musicVolume: MUSIC_VOLUME,

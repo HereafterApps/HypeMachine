@@ -25,7 +25,7 @@ afterEach(() => {
 
 describe('OAuth platform metadata', () => {
   it('lists the platforms with OAuth support', () => {
-    expect(OAUTH_PLATFORMS).toEqual(['YOUTUBE', 'X', 'LINKEDIN']);
+    expect(OAUTH_PLATFORMS).toEqual(['YOUTUBE', 'X', 'LINKEDIN', 'INSTAGRAM']);
     expect(isOAuthPlatform('YOUTUBE')).toBe(true);
     expect(isOAuthPlatform('X')).toBe(true);
     expect(isOAuthPlatform('LINKEDIN')).toBe(true);

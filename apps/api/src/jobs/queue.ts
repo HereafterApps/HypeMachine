@@ -1,5 +1,6 @@
 import parser from 'cron-parser';
 import type { ContentFormat, ContentType, Platform } from '@hype/db';
+import { PublishError } from '@hype/publishing';
 import type { AppContext, JobDispatcher } from '../context.js';
 import { GenerationService } from '../services/generation-service.js';
 import { PublishingService } from '../services/publishing-service.js';
@@ -94,7 +95,17 @@ export class JobSystem implements JobDispatcher {
         scheduledFor: data.scheduledFor && new Date(data.scheduledFor),
         launchAt: data.launchAt && new Date(data.launchAt),
       }), 2);
-    this.driver.process('publish', async (data: PublishJobData) => this.publishing.publish(data.contentId), 2);
+    this.driver.process('publish', async (data: PublishJobData) => {
+      try {
+        return await this.publishing.publish(data.contentId);
+      } catch (error) {
+        // The item is already marked FAILED and the operator told. Trying again
+        // by itself cannot help here, and if the platform did not confirm the
+        // post it could publish it twice.
+        if (error instanceof PublishError && !error.retryable) return undefined;
+        throw error;
+      }
+    }, 2);
     this.driver.process('video', async (data: VideoJobData) => this.video.render(data.contentId), 1);
     this.driver.process('analytics', async () => {
       await this.analytics.ingestAll();

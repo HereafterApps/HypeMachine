@@ -156,6 +156,7 @@ export class AccountService {
       YOUTUBE: [env.YOUTUBE_CLIENT_ID, env.YOUTUBE_CLIENT_SECRET],
       X: [env.X_CLIENT_ID, env.X_CLIENT_SECRET],
       LINKEDIN: [env.LINKEDIN_CLIENT_ID, env.LINKEDIN_CLIENT_SECRET],
+      INSTAGRAM: [env.INSTAGRAM_CLIENT_ID, env.INSTAGRAM_CLIENT_SECRET],
     };
     const [clientId, clientSecret] = pairs[platform];
     return clientId && clientSecret ? { clientId, clientSecret } : null;
@@ -203,6 +204,7 @@ export class AccountService {
       redirectUri,
       state: this.ctx.crypto.encrypt(JSON.stringify(state)),
       codeChallenge: pkce?.challenge,
+      configId: platform === 'INSTAGRAM' ? this.ctx.env.INSTAGRAM_LOGIN_CONFIG_ID : undefined,
     });
     return { url, redirectUri };
   }
@@ -238,8 +240,9 @@ export class AccountService {
       profileUrl: profile.profileUrl ?? null,
       externalId: profile.externalId,
       authStatus: 'CONNECTED' as const,
-      accessTokenEncrypted: this.ctx.crypto.encrypt(tokens.accessToken),
-      tokenExpiresAt: tokens.expiresAt ?? null,
+      accessTokenEncrypted: this.ctx.crypto.encrypt(profile.accessToken ?? tokens.accessToken),
+      // A token that came with the profile replaces the login's and does not expire.
+      tokenExpiresAt: profile.accessToken ? null : (tokens.expiresAt ?? null),
       scope: tokens.scope ?? null,
       lastError: null,
     };

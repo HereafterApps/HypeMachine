@@ -99,7 +99,7 @@ a thumbnail and an .srt file. The reviewer approves the finished video.
 - B-roll: upload screen recordings or images to the campaign (sources) or
   the persona (assets); they are cut in at the storyboard's timestamps.
 
-## Automatic publishing (YouTube, X, LinkedIn)
+## Automatic publishing (YouTube, X, LinkedIn, Instagram)
 
 Without any setup, approved content is written to an export bundle under
 `storage/exports/` for you to upload by hand. To publish automatically:
@@ -111,11 +111,31 @@ Without any setup, approved content is written to an export bundle under
    - X: developer project with OAuth 2.0 enabled, type "Web App"
      (confidential client), read and write permission.
    - LinkedIn: app with the "Share on LinkedIn" product.
+   - Instagram: see below.
 2. Put the client id and secret in `.env` and restart the API.
 3. On the Accounts page, press Connect and approve access, then tick the
    products that may post to the account.
 
-Telegram and Discord need no OAuth app, only a channel you own:
+### Instagram Reels
+
+1. Make the Instagram account a business or creator account and link it to a
+   Facebook Page you manage.
+2. At developers.facebook.com create a business app and add Facebook Login for
+   Business. Create a login configuration with a User access token and these
+   permissions: `instagram_basic`, `instagram_content_publish`,
+   `instagram_manage_insights`, `pages_show_list`, `pages_read_engagement`.
+3. Set `INSTAGRAM_CLIENT_ID` (App ID), `INSTAGRAM_CLIENT_SECRET` (App Secret)
+   and `INSTAGRAM_LOGIN_CONFIG_ID` (the configuration's id).
+4. Connect on the Accounts page and tick only the Page and Instagram account
+   of that character.
+
+Meta's docs require an HTTPS redirect address and mention no exception for
+localhost, so connecting may only work once the API has an HTTPS address in
+`API_PUBLIC_URL`. None of this has been tried with a real account yet.
+
+### Telegram and Discord
+
+They need no OAuth app, only a channel you own:
 
 - Telegram: create a bot with @BotFather, add it to your channel as an admin,
   and paste the bot token and the channel name on the Accounts page.
@@ -124,9 +144,15 @@ Telegram and Discord need no OAuth app, only a channel you own:
 
 Neither reports view counts, so enter those by hand.
 
-Instagram, TikTok, Facebook, Threads and WhatsApp always use manual export:
+TikTok, Facebook, Threads and WhatsApp always use manual export:
 automated posting there risks account bans, and WhatsApp is opted-in
 broadcast only.
+
+## Two-character videos
+
+Tick Debate or Skit on a campaign and choose the second character. Give each
+character a face picture, and for ElevenLabs a voice id each. Without
+ElevenLabs the second character uses another voice installed on the computer.
 
 ## Waitlist page
 

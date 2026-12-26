@@ -102,6 +102,7 @@ export function contentRoutes(ctx: AppContext) {
         where,
         include: {
           persona: { select: { name: true, slug: true } },
+          guestPersona: { select: { id: true, name: true } },
           campaign: { select: { name: true, slug: true, product: { select: { id: true, name: true } } } },
           videoAsset: true,
           approvals: { orderBy: { createdAt: 'desc' }, take: 1 },
@@ -117,6 +118,7 @@ export function contentRoutes(ctx: AppContext) {
         where: { id },
         include: {
           persona: true,
+          guestPersona: { select: { id: true, name: true, disclosureText: true } },
           campaign: true,
           videoAsset: true,
           approvals: { orderBy: { createdAt: 'desc' } },

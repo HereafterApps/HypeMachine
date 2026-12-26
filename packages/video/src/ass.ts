@@ -73,8 +73,17 @@ export function assText(text: string): string {
   return collapseWhitespace(text).replace(/\{/g, '(').replace(/\}/g, ')').replace(/\\/g, '/');
 }
 
-function dialogue(layer: number, startSec: number, endSec: number, style: string, text: string): string {
-  return `Dialogue: ${layer},${assTime(startSec)},${assTime(endSec)},${style},,0,0,0,,${assText(text)}`;
+function dialogue(
+  layer: number,
+  startSec: number,
+  endSec: number,
+  style: string,
+  text: string,
+  speaker?: { name: string; fontSize: number },
+): string {
+  // The name sits on its own smaller amber line; {\r} returns to the caption style.
+  const name = speaker ? `{\\fs${speaker.fontSize}\\c&H33C4FF&}${assText(speaker.name)}{\\r}\\N` : '';
+  return `Dialogue: ${layer},${assTime(startSec)},${assTime(endSec)},${style},,0,0,0,,${name}${assText(text)}`;
 }
 
 /** Text sizes and margins for a canvas; shared with the renderer's drawtext fallback. */
@@ -149,7 +158,11 @@ export function buildVideoAss(timeline: VideoTimeline): string {
   // The label outlasts the timeline by a second so the final frame is never bare.
   const events = [dialogue(0, 0, timeline.durationSec + 1, style.disclosure.name, timeline.disclosureText)];
   for (const cue of timeline.captions) {
-    if (cue.endSec > cue.startSec) events.push(dialogue(1, cue.startSec, cue.endSec, style.caption.name, cue.text));
+    if (cue.endSec <= cue.startSec) continue;
+    const speaker = cue.speaker
+      ? { name: cue.speaker, fontSize: Math.round(style.caption.fontSize * 0.7) }
+      : undefined;
+    events.push(dialogue(1, cue.startSec, cue.endSec, style.caption.name, cue.text, speaker));
   }
   return script(timeline, [style.caption, style.disclosure], events);
 }

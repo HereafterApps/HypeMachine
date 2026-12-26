@@ -160,7 +160,14 @@ function ApprovalDetail({ id }: { id: string }) {
             <RiskBadge level={riskLevelOf(item)} />
             <GuardrailBadge result={item.guardrailResult} />
             <span className="small">
-              <Link to={`/personas/${item.personaId}`}>{item.persona.name}</Link> /{' '}
+              <Link to={`/personas/${item.personaId}`}>{item.persona.name}</Link>
+              {item.guestPersona && (
+                <>
+                  {' with '}
+                  <Link to={`/personas/${item.guestPersona.id}`}>{item.guestPersona.name}</Link>
+                </>
+              )}{' '}
+              /{' '}
               <Link to={`/campaigns/${item.campaignId}`}>{item.campaign.name}</Link>
             </span>
           </div>
@@ -322,7 +329,7 @@ function ApprovalDetail({ id }: { id: string }) {
                     : 'Not scheduled: publishes as soon as it is approved',
                 },
                 { label: 'Created', value: formatDateTime(item.createdAt) },
-                { label: 'Disclosure', value: item.persona.disclosureText },
+                { label: 'Disclosure', value: item.disclosureText },
               ]}
             />
             <p className="note">{destinationNote(item, destination.data)}</p>

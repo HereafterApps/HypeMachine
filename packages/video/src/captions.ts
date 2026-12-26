@@ -87,10 +87,14 @@ function srtTime(seconds: number): string {
   return `${pad(hours, 2)}:${pad(minutes, 2)}:${pad(secs, 2)},${pad(totalMs % 1000, 3)}`;
 }
 
-/** SubRip text for the cues, numbered by position. */
+/** SubRip text for the cues, numbered by position. A change of speaker is named. */
 export function toSrt(cues: readonly CaptionCue[]): string {
   return cues
-    .map((cue, position) => `${position + 1}\n${srtTime(cue.startSec)} --> ${srtTime(cue.endSec)}\n${cue.text}\n`)
+    .map((cue, position) => {
+      const newSpeaker = cue.speaker && cue.speaker !== cues[position - 1]?.speaker;
+      const text = newSpeaker ? `${cue.speaker}: ${cue.text}` : cue.text;
+      return `${position + 1}\n${srtTime(cue.startSec)} --> ${srtTime(cue.endSec)}\n${text}\n`;
+    })
     .join('\n');
 }
 

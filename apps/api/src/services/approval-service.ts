@@ -1,9 +1,9 @@
-import type { GuardrailResult } from '@hype/core';
+import { isDuoFormat, parseDialogue, type GuardrailResult } from '@hype/core';
 import type { AppContext } from '../context.js';
 import { GenerationService } from './generation-service.js';
 import { PublishingService } from './publishing-service.js';
 import { buildPolicyFromCampaign } from './guardrail-policy.js';
-import { conflict } from '../lib/errors.js';
+import { badRequest, conflict } from '../lib/errors.js';
 import { VIDEO_PENDING, VideoService } from './video-service.js';
 
 const QUICK_ACTION_INSTRUCTIONS: Record<string, string> = {
@@ -184,6 +184,7 @@ export class ApprovalService {
       throw new Error(`Content is ${content.status}; cannot edit.`);
     }
     const { editInstruction, ...fields } = edits;
+    await this.assertDialogue(content, fields.script ?? content.script);
     await this.ctx.prisma.approval.updateMany({
       where: { generatedContentId: contentId, status: 'PENDING' },
       data: { status: 'NEEDS_EDIT', action: 'EDIT', approvedByUserId: userId, editInstruction },
@@ -232,6 +233,24 @@ export class ApprovalService {
         (fields.title !== undefined && fields.title !== content.title));
     if (videoStale) await this.video.queueRender(contentId);
     return updated;
+  }
+
+  /** An edited two-character script must still say who speaks every line. */
+  private async assertDialogue(
+    content: { format: string | null; personaId: string; guestPersonaId: string | null },
+    script: string | null,
+  ): Promise<void> {
+    if (!isDuoFormat(content.format) || !content.guestPersonaId) return;
+    const [host, guest] = await Promise.all(
+      [content.personaId, content.guestPersonaId].map((id) =>
+        this.ctx.prisma.persona.findUniqueOrThrow({ where: { id }, select: { name: true } }),
+      ),
+    );
+    try {
+      parseDialogue(script ?? '', [host!.name, guest!.name]);
+    } catch (error) {
+      throw badRequest(error instanceof Error ? error.message : String(error));
+    }
   }
 
   /** Sets or clears the publish time of a draft or an already-approved item. */

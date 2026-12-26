@@ -90,6 +90,10 @@ const WINDOWS_SPEAK_SCRIPT =
   '$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; ' +
   'try { ' +
   'if ($env:HYPE_TTS_VOICE) { $synth.SelectVoice($env:HYPE_TTS_VOICE) }; ' +
+  // The second character of a dialogue takes any other installed voice.
+  "if ($env:HYPE_TTS_ALTERNATE -eq '1') { $first = $synth.Voice.Name; " +
+  '$other = @($synth.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Name -ne $first })[0]; ' +
+  "if ($other) { $synth.SelectVoice($other.VoiceInfo.Name) } else { Write-Output 'only-one-voice' } }; " +
   '$synth.Rate = [int]$env:HYPE_TTS_RATE; ' +
   '$synth.SetOutputToWaveFile($env:HYPE_TTS_OUT); ' +
   '$synth.Speak([System.IO.File]::ReadAllText($env:HYPE_TTS_TEXT, [System.Text.Encoding]::UTF8)) ' +
@@ -158,7 +162,13 @@ export class SystemTtsVoiceProvider implements VoiceProvider {
     return null;
   }
 
-  private buildCommand(engine: string, textFile: string, outDir: string, speed: number): TtsCommand {
+  private buildCommand(
+    engine: string,
+    textFile: string,
+    outDir: string,
+    speed: number,
+    alternate: boolean,
+  ): TtsCommand {
     const wordsPerMinute = String(Math.round(DEFAULT_WORDS_PER_MINUTE * speed));
     if (this.platform === 'win32') {
       const audioFile = join(outDir, 'voice.wav');
@@ -173,6 +183,7 @@ export class SystemTtsVoiceProvider implements VoiceProvider {
           HYPE_TTS_OUT: audioFile,
           HYPE_TTS_RATE: String(rate),
           HYPE_TTS_VOICE: this.voiceName ?? '',
+          HYPE_TTS_ALTERNATE: alternate ? '1' : '',
         },
         audioFile,
       };
@@ -185,7 +196,9 @@ export class SystemTtsVoiceProvider implements VoiceProvider {
     }
     const audioFile = join(outDir, 'voice.wav');
     const args = ['-w', audioFile, '-f', textFile, '-s', wordsPerMinute];
-    if (this.voiceName) args.push('-v', this.voiceName);
+    // "+f3" is one of espeak's built-in voice variants.
+    if (alternate) args.push('-v', `${this.voiceName ?? 'en'}+f3`);
+    else if (this.voiceName) args.push('-v', this.voiceName);
     return { command: engine, args, audioFile };
   }
 
@@ -198,7 +211,7 @@ export class SystemTtsVoiceProvider implements VoiceProvider {
     // Kept in the work dir as an intermediate; the engine reads the script from it.
     const textFile = join(input.outDir, 'voice-input.txt');
     await writeFile(textFile, input.text, 'utf8');
-    const plan = this.buildCommand(engine, textFile, input.outDir, speed);
+    const plan = this.buildCommand(engine, textFile, input.outDir, speed, input.alternate ?? false);
 
     let result;
     try {
@@ -225,6 +238,10 @@ export class SystemTtsVoiceProvider implements VoiceProvider {
       durationSec: await measureAudioSeconds(plan.audioFile, this.probe, input, this.name),
       provider: this.name,
       costUsd: 0,
+      // `say` has no fixed second voice to pick, so macOS is reported as well.
+      ...(input.alternate && (this.platform === 'darwin' || result.stdout.includes('only-one-voice'))
+        ? { warnings: ['Both characters use the same computer voice; install another one or set up ElevenLabs voices.'] }
+        : {}),
     };
   }
 }

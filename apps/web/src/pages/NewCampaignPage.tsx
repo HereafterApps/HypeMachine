@@ -12,6 +12,7 @@ import {
   campaignFormProblem,
   campaignPayload,
   guardrailPayload,
+  guestProblem,
   type CampaignForm,
   type GuardrailForm,
 } from '../components/CampaignFields';
@@ -218,7 +219,8 @@ export function NewCampaignPage() {
     const problem = campaignFormProblem(form);
     if (!created && problem) {
       setError(problem);
-      if (step !== 'basics' && step !== 'strategy') setStep('basics');
+      if (problem === guestProblem(form)) setStep('strategy');
+      else if (step !== 'basics' && step !== 'strategy') setStep('basics');
       return;
     }
     setBusy(true);
@@ -426,7 +428,7 @@ export function NewCampaignPage() {
           </>
         )}
 
-        {step === 'strategy' && <StrategyFields form={form} onChange={patch} />}
+        {step === 'strategy' && <StrategyFields form={form} onChange={patch} personas={personas.data ?? []} />}
 
         {step === 'sources' && (
           <>

@@ -11,8 +11,10 @@ export {
   canvasFor,
   isImagePath,
   planBrollOverlays,
+  speakerCuts,
   VIDEO_FPS,
   type BrollPlan,
+  type DialogueTurn,
   type TimelineInput,
 } from './timeline.js';
 export {

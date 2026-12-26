@@ -8,8 +8,9 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { PublishError } from './errors.js';
 import { asRecord, asString, expectOk, readBodyText, readJson, resolveFetch, trimBody } from './http.js';
+import { GRAPH_URL, GRAPH_VERSION, graphFetch } from './meta.js';
 
-export type OAuthPlatform = 'YOUTUBE' | 'X' | 'LINKEDIN';
+export type OAuthPlatform = 'YOUTUBE' | 'X' | 'LINKEDIN' | 'INSTAGRAM';
 
 export interface OAuthClient {
   clientId: string;
@@ -28,9 +29,14 @@ export interface AccountProfile {
   handle: string;
   displayName?: string;
   profileUrl?: string;
+  /**
+   * Set when posting needs a different, non-expiring token than the one from
+   * the login (Instagram: the token of the linked Facebook Page).
+   */
+  accessToken?: string;
 }
 
-export const OAUTH_PLATFORMS: readonly OAuthPlatform[] = ['YOUTUBE', 'X', 'LINKEDIN'];
+export const OAUTH_PLATFORMS: readonly OAuthPlatform[] = ['YOUTUBE', 'X', 'LINKEDIN', 'INSTAGRAM'];
 
 export function isOAuthPlatform(value: string): value is OAuthPlatform {
   return (OAUTH_PLATFORMS as readonly string[]).includes(value);
@@ -42,7 +48,7 @@ interface PlatformOAuthConfig {
   scopes: readonly string[];
   /** Where the client secret travels at the token endpoint. */
   clientAuth: 'body' | 'basic';
-  /** X mandates PKCE; Google accepts it; LinkedIn's web flow does not use it. */
+  /** X mandates PKCE; Google accepts it; LinkedIn and Meta's web flows do not use it. */
   pkce: 'required' | 'optional' | 'unsupported';
   authorizeParams: Readonly<Record<string, string>>;
 }
@@ -77,6 +83,22 @@ const CONFIG: Record<OAuthPlatform, PlatformOAuthConfig> = {
     pkce: 'unsupported',
     authorizeParams: {},
   },
+  // Facebook Login rather than Instagram Login: only this route may upload the
+  // video directly instead of from a public web address.
+  INSTAGRAM: {
+    authorizeUrl: `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`,
+    tokenUrl: `${GRAPH_URL}/oauth/access_token`,
+    scopes: [
+      'instagram_basic',
+      'instagram_content_publish',
+      'instagram_manage_insights',
+      'pages_show_list',
+      'pages_read_engagement',
+    ],
+    clientAuth: 'body',
+    pkce: 'unsupported',
+    authorizeParams: {},
+  },
 };
 
 export function oauthScopes(platform: OAuthPlatform): string[] {
@@ -97,7 +119,14 @@ export function createPkcePair(): { verifier: string; challenge: string } {
  */
 export function buildAuthorizeUrl(
   platform: OAuthPlatform,
-  args: { clientId: string; redirectUri: string; state: string; codeChallenge?: string },
+  args: {
+    clientId: string;
+    redirectUri: string;
+    state: string;
+    codeChallenge?: string;
+    /** Facebook Login for Business: a saved permission set that replaces the scope list. */
+    configId?: string;
+  },
 ): string {
   const config = CONFIG[platform];
   if (!args.state) {
@@ -111,7 +140,7 @@ export function buildAuthorizeUrl(
     ['response_type', 'code'],
     ['client_id', args.clientId],
     ['redirect_uri', args.redirectUri],
-    ['scope', config.scopes.join(' ')],
+    args.configId ? ['config_id', args.configId] : ['scope', config.scopes.join(' ')],
     ['state', args.state],
     ...Object.entries(config.authorizeParams),
   ];
@@ -202,6 +231,87 @@ async function requestTokens(
   };
 }
 
+/**
+ * Meta has no refresh tokens. The login token lasts an hour or two, so it is
+ * traded for a 60-day one, and the Page token read with that does not expire
+ * (see fetchAccountProfile). Both calls are documented as GET requests.
+ */
+async function exchangeMetaCode(args: {
+  client: OAuthClient;
+  code: string;
+  redirectUri: string;
+  fetchImpl?: typeof fetch;
+}): Promise<OAuthTokens> {
+  const request = async (action: string, params: Record<string, string>) => {
+    const query = new URLSearchParams({
+      client_id: args.client.clientId,
+      client_secret: args.client.clientSecret,
+      ...params,
+    });
+    const url = `${CONFIG.INSTAGRAM.tokenUrl}?${query}`;
+    const json = await graphFetch('INSTAGRAM', resolveFetch(args.fetchImpl), url, null, action);
+    const token = asString(json.access_token);
+    if (!token) {
+      throw new PublishError({
+        platform: 'INSTAGRAM',
+        status: 200,
+        retryable: false,
+        message: `INSTAGRAM ${action} response had no access_token.`,
+      });
+    }
+    return { token, expiresIn: Number(json.expires_in) };
+  };
+  const login = await request('token code exchange', { redirect_uri: args.redirectUri, code: args.code });
+  const long = await request('long-lived token exchange', {
+    grant_type: 'fb_exchange_token',
+    fb_exchange_token: login.token,
+  });
+  return {
+    accessToken: long.token,
+    expiresAt: long.expiresIn > 0 ? new Date(Date.now() + long.expiresIn * 1000) : undefined,
+  };
+}
+
+/** The one Instagram professional account behind the Pages the operator shared. */
+async function fetchInstagramProfile(accessToken: string, fetchImpl?: typeof fetch): Promise<AccountProfile> {
+  const get = (path: string, token: string) =>
+    graphFetch('INSTAGRAM', resolveFetch(fetchImpl), `${GRAPH_URL}/${path}`, token, 'profile fetch');
+  const pages = await get('me/accounts?limit=100', accessToken);
+  const found: AccountProfile[] = [];
+  for (const entry of Array.isArray(pages.data) ? pages.data : []) {
+    const page = asRecord(entry);
+    const pageId = asString(page?.id);
+    const pageToken = asString(page?.access_token);
+    if (!pageId || !pageToken) continue;
+    const linked = await get(`${pageId}?fields=instagram_business_account`, pageToken);
+    const id = asString(asRecord(linked.instagram_business_account)?.id);
+    if (!id) continue;
+    const user = await get(`${id}?fields=username,name`, pageToken);
+    const username = asString(user.username);
+    found.push({
+      externalId: id,
+      handle: username ?? id,
+      displayName: asString(user.name),
+      profileUrl: username ? `https://www.instagram.com/${username}/` : undefined,
+      accessToken: pageToken,
+    });
+  }
+  if (found.length > 1) {
+    // Picking one here could send a character's posts to the wrong account.
+    throw profileMissing(
+      'INSTAGRAM',
+      `you shared several Instagram accounts (${found.map((a) => `@${a.handle}`).join(', ')}). Connect again and tick only the one for this character.`,
+    );
+  }
+  if (!found[0]) {
+    throw profileMissing(
+      'INSTAGRAM',
+      'no Instagram professional account was shared. It must be a business or creator account linked to a Facebook Page you manage, and both must be ticked while connecting.',
+    );
+  }
+  return found[0];
+}
+
 /** Trades the authorization code from the redirect for tokens. */
 export async function exchangeCode(
   platform: OAuthPlatform,
@@ -213,6 +323,7 @@ export async function exchangeCode(
     fetchImpl?: typeof fetch;
   },
 ): Promise<OAuthTokens> {
+  if (platform === 'INSTAGRAM') return exchangeMetaCode(args);
   const config = CONFIG[platform];
   if (config.pkce === 'required' && !args.codeVerifier) {
     throw new Error(`${platform} OAuth requires PKCE: pass the codeVerifier from createPkcePair().`);
@@ -238,6 +349,15 @@ export async function refreshAccessToken(
   platform: OAuthPlatform,
   args: { client: OAuthClient; refreshToken: string; fetchImpl?: typeof fetch },
 ): Promise<OAuthTokens> {
+  if (platform === 'INSTAGRAM') {
+    throw new PublishError({
+      platform,
+      status: 0,
+      retryable: false,
+      authExpired: true,
+      message: 'INSTAGRAM connections cannot be refreshed; connect the account again.',
+    });
+  }
   const form = new URLSearchParams({
     grant_type: 'refresh_token',
     refresh_token: args.refreshToken,
@@ -317,5 +437,7 @@ export async function fetchAccountProfile(
       const name = asString(json.name);
       return { externalId: sub, handle: name ?? sub, displayName: name };
     }
+    case 'INSTAGRAM':
+      return fetchInstagramProfile(args.accessToken, args.fetchImpl);
   }
 }

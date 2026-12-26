@@ -48,6 +48,10 @@ const EnvSchema = z.object({
   X_CLIENT_SECRET: optional,
   LINKEDIN_CLIENT_ID: optional,
   LINKEDIN_CLIENT_SECRET: optional,
+  // Meta app id and secret, for Instagram Reels.
+  INSTAGRAM_CLIENT_ID: optional,
+  INSTAGRAM_CLIENT_SECRET: optional,
+  INSTAGRAM_LOGIN_CONFIG_ID: optional,
 });
 
 export type Env = z.infer<typeof EnvSchema>;

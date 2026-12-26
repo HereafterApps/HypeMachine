@@ -9,6 +9,7 @@ import {
   type CampaignDetail,
   type ContentItem,
   type Insight,
+  type PersonaListItem,
   type ProductListItem,
   type PublicAccount,
 } from '../api';
@@ -51,6 +52,7 @@ function SettingsTab({ campaign, onSaved }: { campaign: CampaignDetail; onSaved:
     () => api.get<PublicAccount[]>(`/personas/${campaign.personaId}/accounts`),
     [campaign.personaId],
   );
+  const personas = useLoad(() => api.get<PersonaListItem[]>('/personas'));
   const save = useAction();
   const patch = (changes: Partial<CampaignForm>) => setForm((current) => ({ ...current, ...changes }));
 
@@ -76,7 +78,7 @@ function SettingsTab({ campaign, onSaved }: { campaign: CampaignDetail; onSaved:
     <div className="stack" style={{ maxWidth: 860 }}>
       <div className="card stack">
         <div className="card-title">Basics</div>
-        <ErrorBox message={products.error ?? accounts.error} />
+        <ErrorBox message={products.error ?? accounts.error ?? personas.error} />
         <BasicsFields
           form={form}
           onChange={patch}
@@ -87,7 +89,7 @@ function SettingsTab({ campaign, onSaved }: { campaign: CampaignDetail; onSaved:
       </div>
       <div className="card stack">
         <div className="card-title">Strategy</div>
-        <StrategyFields form={form} onChange={patch} original={campaign} />
+        <StrategyFields form={form} onChange={patch} original={campaign} personas={personas.data ?? []} />
       </div>
       <ErrorBox message={save.error} />
       <OkBox message={save.ok} />

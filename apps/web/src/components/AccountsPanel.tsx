@@ -153,7 +153,7 @@ function TokenForm({
         </Field>
         <Field
           label="Platform account id"
-          hint="Optional: YouTube channel id, X user id or LinkedIn member id."
+          hint="Optional: YouTube channel id, Instagram account id, X user id or LinkedIn member id."
           style={{ flex: 1 }}
         >
           <input value={externalId} onChange={(e) => setExternalId(e.target.value)} />
@@ -335,7 +335,7 @@ function OAuthPlatformCard({
           <div className="box-title">Connect is disabled: the {name} OAuth app is not configured on the API</div>
           Set <span className="mono">{platform}_CLIENT_ID</span> and{' '}
           <span className="mono">{platform}_CLIENT_SECRET</span> in the API's .env file, register this
-          redirect URI in the {name} developer console, then restart the API:
+          redirect URI in the {platform === 'INSTAGRAM' ? 'Meta' : name} developer console, then restart the API:
           <div className="mono redirect-uri">{info.redirectUri}</div>
           You can still paste an access token in the meantime.
         </div>
@@ -365,6 +365,8 @@ function OAuthPlatformCard({
 
       {accounts.length === 0 ? (
         <p className="small muted" style={{ marginBottom: 0 }}>
+          {platform === 'INSTAGRAM' &&
+            'Needs a business or creator account linked to a Facebook Page. Only finished short videos (Reels) are posted. '}
           No {name} account yet. Until one is connected, approved {name} content is exported for manual upload.
         </p>
       ) : (
@@ -439,7 +441,7 @@ function ManualPlatformCard({
 
 /**
  * Platform accounts of one persona (wizard step 5 and the Accounts tab):
- * OAuth connect for YouTube / X / LinkedIn, own Telegram / Discord channels, handle-only entries for the
+ * OAuth connect for YouTube / Instagram / X / LinkedIn, own Telegram / Discord channels, handle-only entries for the
  * manual-export platforms.
  */
 export function AccountsPanel({

@@ -175,8 +175,8 @@ export type ContentType = (typeof CONTENT_TYPES)[number];
 
 /**
  * What kind of show a piece of content is (HYPE_AVENUES.md, section 2).
- * Only formats one disclosed character can make alone. Debates and skits need
- * several characters, and customer reviews must come from real customers.
+ * DEBATE and SKIT put two disclosed AI characters in one video. Customer
+ * reviews are left out: they must come from real customers.
  */
 export const CONTENT_FORMATS = [
   'CHARACTER_SHOW',
@@ -185,7 +185,12 @@ export const CONTENT_FORMATS = [
   'STORY',
   'TEASER',
   'LAUNCH',
+  'DEBATE',
+  'SKIT',
 ] as const;
+
+/** Formats that need a second character; short videos only. */
+export const DUO_FORMATS = ['DEBATE', 'SKIT'] as const;
 export type ContentFormat = (typeof CONTENT_FORMATS)[number];
 
 export const CONTENT_STATUSES = [

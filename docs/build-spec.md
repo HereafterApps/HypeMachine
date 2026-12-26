@@ -10,7 +10,8 @@
 >   connected (OAuth); Discord approval notifications work. Live calls are
 >   covered by tests against a fake of each API, not yet by a real account.
 > - M4: metrics are pulled from YouTube and X; manual entry elsewhere.
-> - M5 (partial): LinkedIn text posts publish through the API. Instagram,
+> - M5 (partial): LinkedIn text posts and Instagram Reels (26 Dec 2026)
+>   publish through their APIs; tested against a fake, not yet a real account.
 >   TikTok, Facebook, Threads and WhatsApp stay on MANUAL_EXPORT by design
 >   (section 3). WhatsApp opted-in broadcast is not built.
 > - Video: short videos render to a finished MP4 before approval (ffmpeg
@@ -26,6 +27,8 @@
 >   formats, launch countdowns and a waitlist page are built (section 1.1).
 >   Own Telegram and Discord channels publish automatically once linked;
 >   covered by tests against a fake of each API, not yet by a real channel.
+> - Two-character videos (26 Dec 2026): debates and skits are built (section
+>   1.1). They use each character's picture, not a lip-synced avatar.
 > - Not built: image-carousel generation, multi-user accounts, billing,
 >   hosting.
 
@@ -68,6 +71,13 @@
 - **Formats** - CHARACTER_SHOW, EXPLAINER, QA, STORY rotate within a campaign;
   TEASER and LAUNCH come from the countdown planner. Every countdown draft
   waits for approval, and one that is over 6 hours late cannot be approved.
+- **Two characters** - DEBATE and SKIT put a guest persona in the campaign's
+  short videos (approved by Raahil, 26 Dec 2026). Both characters are labelled
+  as AI on the video and in the post, neither may pose as a customer or an
+  independent voice, and it posts only from the campaign persona's accounts.
+  The coordination ban (section 2.4) is unchanged: a guest running their own
+  campaign on the same subject blocks it. Not available for DEBUNK,
+  CIVIC_MECHANICS or MEDIA_LITERACY campaigns.
 - **Waitlist** - a public sign-up page per product, off by default, consent
   required. It only collects addresses; nothing is emailed.
 
@@ -102,7 +112,7 @@ Nothing publishes without passing through human approval. This is non-negotiable
 |---|---|---|---|
 | YouTube (Shorts) | Publish | ✅ MVP | Yes (API) |
 | X | Publish | ✅ MVP | Yes (API) |
-| Instagram | Publish | Manual export first | No (ban risk) |
+| Instagram | Publish | Added 26 Dec 2026 | Reels only, through Meta's official API (professional account linked to a Facebook Page) |
 | TikTok | Publish | Manual export first | No (ban risk) |
 | LinkedIn | Publish | Manual export first | Partial |
 | Facebook / Threads | Publish | Later | Partial |
@@ -112,7 +122,7 @@ Nothing publishes without passing through human approval. This is non-negotiable
 | Telegram (own channel) | Publish | Added 26 Dec 2026 | Yes (bot; channels only, never groups) |
 | MANUAL_EXPORT | Fallback "channel" — hands finished content to operator to post | ✅ MVP | n/a |
 
-**Honest reality:** "Supported" ≠ "auto-posted." YouTube + X have workable APIs → they're the MVP. Instagram/TikTok are hostile to automated posting and ban accounts for it → they route through **manual export** (system generates, human posts by hand). Architecture must be **adapter-based** so new platforms drop in without touching core.
+**Honest reality:** "Supported" ≠ "auto-posted." YouTube + X have workable APIs → they're the MVP. Instagram Reels go through Meta's official publishing API (approved by Raahil, 26 Dec 2026); unofficial automation such as scripted logins stays forbidden because it gets accounts banned. TikTok and everything else on Instagram route through **manual export** (system generates, human posts by hand). Architecture must be **adapter-based** so new platforms drop in without touching core.
 
 Content also splits by modality — a debunk is authored differently as a 30s Short vs an X thread. Generation must be platform-format-aware.
 

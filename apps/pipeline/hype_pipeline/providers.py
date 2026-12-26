@@ -109,6 +109,9 @@ class StubProvider:
         raw: BaseModel
         if kind == "SHORT_VIDEO":
             raw = self._short_video(is_debunk)
+            duo = re.search(r"^Two characters: (.+) \| (.+)$", user_prompt, re.M)
+            if duo:
+                raw = raw.model_copy(update={"script": self._duo_script(*duo.groups())})
         elif kind in ("TEXT_POST", "THREAD"):
             raw = self._debunk_post(user_prompt) if is_debunk else self._text_post()
         elif kind in ("REPLY", "DM_REPLY", "WHATSAPP_MESSAGE"):
@@ -163,6 +166,16 @@ class StubProvider:
             whyThisShouldWork="Contrast of an 80-year-old professor praising new tech is inherently shareable; the plug is native to the story.",
             riskNotes=[],
             sourceCitations=["https://example.org/primary-source"] if is_debunk else [],
+        )
+
+    def _duo_script(self, host: str, guest: str) -> str:
+        return "\n".join(
+            [
+                f"{host}: Homework is best done with paper and a sharp pencil.",
+                f"{guest}: Paper cannot tell you why you got it wrong.",
+                f"{host}: That is what the red pen was for.",
+                f"{guest}: So whose side are you on? Tell us below.",
+            ]
         )
 
     def _text_post(self) -> TextPostPlan:

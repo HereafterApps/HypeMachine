@@ -13,6 +13,7 @@ import {
   PLATFORMS,
   PLUG_FREQUENCIES,
   SOURCE_TYPES,
+  isDuoFormat,
   isMissionCampaignType,
   slugify,
   type OptimizationTarget,
@@ -26,6 +27,8 @@ const CampaignBody = z.object({
   personaId: z.string().min(1),
   productId: z.string().min(1).nullable().optional(),
   formats: z.array(z.enum(CONTENT_FORMATS)).optional(),
+  /** Second character for debates and skits. */
+  guestPersonaId: z.string().min(1).nullable().optional(),
   name: z.string().min(1),
   campaignType: z.enum(CAMPAIGN_TYPES).default('CUSTOM'),
   objective: z.string().default(''),
@@ -105,6 +108,37 @@ export function campaignRoutes(ctx: AppContext) {
     return ids.map((accountId) => ({ accountId }));
   }
 
+  /** Rules for the second character of debates and skits. */
+  async function checkGuest(campaign: {
+    personaId: string;
+    guestPersonaId?: string | null;
+    formats?: string[];
+    campaignType: string;
+  }) {
+    const duo = campaign.formats?.some((format) => isDuoFormat(format)) ?? false;
+    if (duo && isMissionCampaignType(campaign.campaignType)) {
+      // Two sides arguing over a factual or civic topic invites the advocacy section 2.6 forbids.
+      throw badRequest(`${campaign.campaignType} campaigns cannot use debates or skits.`);
+    }
+    if (!campaign.guestPersonaId) {
+      if (duo) throw badRequest('Debates and skits need a second character.');
+      return;
+    }
+    if (campaign.guestPersonaId === campaign.personaId) {
+      throw badRequest('The second character must be a different one.');
+    }
+    const [host, guest] = await Promise.all(
+      [campaign.personaId, campaign.guestPersonaId].map((id) =>
+        ctx.prisma.persona.findUnique({ where: { id }, select: { name: true } }),
+      ),
+    );
+    if (!guest) throw badRequest('The second character does not exist.');
+    // Script lines are matched to a character by name.
+    if (host?.name.trim().toLowerCase() === guest.name.trim().toLowerCase()) {
+      throw badRequest('The two characters need different names.');
+    }
+  }
+
   /** The name a product lends to the coordination check. */
   const productFor = (productId: string | null | undefined) =>
     productId ? ctx.prisma.product.findUniqueOrThrow({ where: { id: productId } }) : null;
@@ -139,6 +173,7 @@ export function campaignRoutes(ctx: AppContext) {
         where: { ...(personaId ? { personaId } : {}), ...(productId ? { productId } : {}) },
         include: {
           persona: { select: { name: true, slug: true } },
+          guestPersona: { select: { id: true, name: true } },
           product: { select: { id: true, name: true } },
           schedules: true,
           _count: { select: { generatedContent: true } },
@@ -156,6 +191,7 @@ export function campaignRoutes(ctx: AppContext) {
       const guardrails = raw.guardrails ? GuardrailBody.parse(raw.guardrails) : undefined;
       const campaign = CampaignBody.parse(raw);
       const accountIds = AccountIds.parse(raw.accountIds);
+      await checkGuest(campaign);
       const product = await productFor(campaign.productId);
       const optimizationTarget = resolveOptimizationTarget(
         campaign.campaignType,
@@ -201,6 +237,7 @@ export function campaignRoutes(ctx: AppContext) {
         where: { id },
         include: {
           persona: true,
+          guestPersona: { select: { id: true, name: true, status: true } },
           product: true,
           accounts: { select: { accountId: true } },
           guardrailConfig: true,
@@ -268,6 +305,15 @@ export function campaignRoutes(ctx: AppContext) {
             });
           }
         }
+      }
+      if (body.guestPersonaId !== undefined || body.formats || body.campaignType) {
+        const existing = await ctx.prisma.campaign.findUniqueOrThrow({ where: { id } });
+        await checkGuest({
+          personaId: existing.personaId,
+          guestPersonaId: body.guestPersonaId === undefined ? existing.guestPersonaId : body.guestPersonaId,
+          formats: body.formats ?? existing.formats,
+          campaignType: body.campaignType ?? existing.campaignType,
+        });
       }
       if (body.campaignType || body.optimizationTarget) {
         const existing = await ctx.prisma.campaign.findUniqueOrThrow({ where: { id } });

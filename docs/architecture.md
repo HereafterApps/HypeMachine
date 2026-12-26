@@ -112,21 +112,26 @@ Every job logs to `JobLog` with duration, cost and the detail a retry needs.
 | Voice | Operating-system speech, or silent captions-only | ElevenLabs |
 | Avatar | Still image of the persona's face reference | HeyGen |
 | Render | ffmpeg (local) | - |
-| Publishing | Manual export bundles (text, video, thumbnail, subtitles, metadata) | YouTube Shorts, X posts and threads, LinkedIn text posts, own Telegram and Discord channels |
-| Metrics | Manual entry | YouTube and X |
+| Publishing | Manual export bundles (text, video, thumbnail, subtitles, metadata) | YouTube Shorts, X posts and threads, LinkedIn text posts, Instagram Reels, own Telegram and Discord channels |
+| Metrics | Manual entry | YouTube, X and Instagram |
 | Storage | Local disk | S3 |
 | Notifications | Console | Discord webhook, SES email |
 | Queue | Inline | BullMQ + Redis |
 
-Instagram, TikTok, Facebook, Threads and WhatsApp are manual export by
-design (build-spec section 3: ban risk; WhatsApp is opted-in broadcast only).
+TikTok, Facebook, Threads and WhatsApp are manual export by design (build-spec
+section 3: ban risk; WhatsApp is opted-in broadcast only). Instagram posts
+finished short videos as Reels through Meta's API; the rest is exported.
+
+In a two-character video (DEBATE, SKIT) the script has one `Name: words` line
+per turn (`packages/core/src/dialogue.ts`). Each turn is voiced separately and
+the picture cuts to whoever is talking.
 
 ## Guardrails (build-spec section 2) - enforced in code, not just docs
 
 1. **Disclosure** - mandatory on personas, injected into every system prompt,
    burned into every rendered video as an on-screen label, appended to
-   YouTube descriptions, and YouTube uploads set the platform's own
-   synthetic-media flag.
+   published text, and YouTube and Instagram uploads set the platform's own
+   AI-content flag. Two-character videos disclose both characters.
 2. **Mandatory human approval** - a hard status gate: `PENDING_APPROVAL` to
    `APPROVED` happens only through the approval endpoints; no auto-publish
    path exists. Retries and re-schedules only act on already-approved items.

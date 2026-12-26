@@ -3,11 +3,11 @@
 import { PLATFORMS, type Platform } from '@hype/core';
 import type { StorageAdapter } from '@hype/storage';
 import { DiscordChannelProvider, TelegramProvider } from './channels.js';
+import { InstagramProvider } from './instagram.js';
 import { LinkedInProvider } from './linkedin.js';
 import { ManualExportProvider } from './manual-export.js';
 import {
   FacebookProvider,
-  InstagramProvider,
   ThreadsProvider,
   TikTokProvider,
   WhatsAppProvider,
@@ -21,6 +21,8 @@ export interface PublishingRegistryOptions {
   fetchImpl?: typeof fetch;
   /** Overrides the LinkedIn-Version header (see LINKEDIN_API_VERSION). */
   linkedInApiVersion?: string;
+  /** Wait between Instagram processing checks; tests shorten it. */
+  instagramPollIntervalMs?: number;
 }
 
 export class PublishingRegistry {
@@ -37,13 +39,13 @@ export class PublishingRegistry {
       new YouTubeProvider({ fetchImpl }),
       new XProvider({ fetchImpl }),
       new LinkedInProvider({ fetchImpl, apiVersion: options.linkedInApiVersion }),
+      new InstagramProvider({ fetchImpl, pollIntervalMs: options.instagramPollIntervalMs }),
       new TelegramProvider({ fetchImpl }),
       new DiscordChannelProvider({ fetchImpl }),
     ];
     // Deliberately manual-only platforms (see slots.ts).
     const manualOnlyProviders: PublishingProvider[] = [
       new TikTokProvider(),
-      new InstagramProvider(),
       new FacebookProvider(),
       new ThreadsProvider(),
       new WhatsAppProvider(),

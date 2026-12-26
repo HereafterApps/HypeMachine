@@ -3,9 +3,10 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
-import type { VideoAssetStatus } from '@hype/db';
+import { disclosureFor, isDuoFormat, parseDialogue } from '@hype/core';
+import type { PersonaAsset, VideoAssetStatus } from '@hype/db';
 import { contentTypeForKey } from '@hype/storage';
-import { VideoPipelineError, type Storyboard } from '@hype/video';
+import { VideoPipelineError, type ProduceDialogue, type Storyboard } from '@hype/video';
 import type { AppContext } from '../context.js';
 import { conflict } from '../lib/errors.js';
 import { notifyApprovalRequested } from './approval-notify.js';
@@ -98,6 +99,7 @@ export class VideoService {
       where: { id: contentId },
       include: {
         persona: { include: { assets: true } },
+        guestPersona: { include: { assets: true } },
         campaign: { include: { sources: true, product: true } },
         videoAsset: true,
       },
@@ -147,8 +149,8 @@ export class VideoService {
     try {
       const warnings: string[] = [];
       const assetDir = workDir;
-      const personaAsset = (types: string[]) => {
-        const matches = content.persona.assets.filter((a) => types.includes(a.type));
+      const personaAsset = (types: string[], assets: PersonaAsset[] = content.persona.assets) => {
+        const matches = assets.filter((a) => types.includes(a.type));
         return matches.find((a) => a.isDefault) ?? matches[0];
       };
 
@@ -181,6 +183,39 @@ export class VideoService {
         }
       }
 
+      const { guestPersona } = content;
+      let dialogue: ProduceDialogue | undefined;
+      if (isDuoFormat(content.format)) {
+        // Without the guest the labels would be read aloud, so stop instead.
+        if (!guestPersona) {
+          throw new VideoPipelineError('The second character of this video no longer exists. Regenerate it.', 'SETUP');
+        }
+        let lines: ProduceDialogue['lines'];
+        try {
+          lines = parseDialogue(content.script, [content.persona.name, guestPersona.name]);
+        } catch (error) {
+          throw new VideoPipelineError(error instanceof Error ? error.message : String(error), 'SETUP');
+        }
+        const guestImagePath = await this.materialize(
+          personaAsset(['FACE_REFERENCE', 'AVATAR_LOOK'], guestPersona.assets)?.url, assetDir, 'guest-face', warnings,
+        );
+        dialogue = {
+          speakers: [
+            {
+              name: content.persona.name,
+              voiceId: content.persona.voiceId ?? undefined,
+              imagePath: faceImagePath ?? undefined,
+            },
+            {
+              name: guestPersona.name,
+              voiceId: guestPersona.voiceId ?? undefined,
+              imagePath: guestImagePath ?? undefined,
+            },
+          ],
+          lines,
+        };
+      }
+
       const setStage = async (status: VideoAssetStatus) => {
         // Conditional: if an edit re-queued the asset meanwhile (PENDING), this
         // render is stale and must not write over it.
@@ -195,8 +230,9 @@ export class VideoService {
         title: content.title,
         hook: content.hook,
         script: content.script,
+        dialogue,
         caption: content.caption,
-        disclosureText: content.persona.disclosureText,
+        disclosureText: disclosureFor(content.persona, guestPersona),
         storyboard: (content.videoAsset?.storyboardJson ?? undefined) as Storyboard | undefined,
         assets: {
           faceImagePath: faceImagePath ?? undefined,

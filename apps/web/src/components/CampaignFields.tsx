@@ -6,6 +6,7 @@ import {
   CAMPAIGN_FORMATS,
   CAMPAIGN_TYPES,
   DIRECTNESS_LEVELS,
+  DUO_FORMATS,
   MISSION_CAMPAIGN_TYPES,
   MISSION_OPTIMIZATION_TARGETS,
   OPTIMIZATION_TARGETS,
@@ -22,6 +23,8 @@ export interface CampaignForm {
   /** Empty means no product. */
   productId: string;
   formats: string[];
+  /** Second character for debates and skits; empty means none. */
+  guestPersonaId: string;
   /** Empty means any account the product may use. */
   accountIds: string[];
   name: string;
@@ -50,6 +53,7 @@ export const EMPTY_CAMPAIGN_FORM: CampaignForm = {
   personaId: '',
   productId: '',
   formats: [],
+  guestPersonaId: '',
   accountIds: [],
   name: '',
   campaignType: 'PRODUCT_HYPE',
@@ -76,6 +80,7 @@ export function campaignToForm(campaign: Campaign & { accounts: { accountId: str
     personaId: campaign.personaId,
     productId: campaign.productId ?? '',
     formats: campaign.formats,
+    guestPersonaId: campaign.guestPersonaId ?? '',
     accountIds: campaign.accounts.map((entry) => entry.accountId),
     name: campaign.name,
     campaignType: campaign.campaignType,
@@ -113,6 +118,19 @@ export function effectiveTarget(form: CampaignForm): string {
   return allowed.includes(form.optimizationTarget) ? form.optimizationTarget : (allowed[0] ?? 'CLARITY');
 }
 
+export function usesTwoCharacters(form: CampaignForm): boolean {
+  return form.formats.some((format) => DUO_FORMATS.includes(format));
+}
+
+/** What is wrong with the second character, a choice made in the strategy fields. */
+export function guestProblem(form: CampaignForm): string | null {
+  if (!usesTwoCharacters(form)) return null;
+  if (isMissionType(form.campaignType)) return `${label(form.campaignType)} campaigns cannot use debates or skits.`;
+  if (!form.guestPersonaId) return 'Debates and skits need a second character.';
+  if (form.guestPersonaId === form.personaId) return 'The second character must be a different one.';
+  return null;
+}
+
 export function campaignFormProblem(form: CampaignForm): string | null {
   if (!form.personaId) return 'Pick the persona that runs this campaign.';
   if (!form.name.trim()) return 'Give the campaign a name.';
@@ -123,7 +141,7 @@ export function campaignFormProblem(form: CampaignForm): string | null {
       return 'Plug percentage must be a whole number from 0 to 100.';
     }
   }
-  return null;
+  return guestProblem(form);
 }
 
 const OPTIONAL_TEXT = [
@@ -151,6 +169,7 @@ export function campaignPayload(form: CampaignForm, original?: Campaign): Record
     name: form.name.trim(),
     productId: form.productId || null,
     formats: form.formats,
+    guestPersonaId: usesTwoCharacters(form) ? form.guestPersonaId : null,
     accountIds: form.accountIds,
     campaignType: form.campaignType,
     objective: form.objective.trim(),
@@ -388,7 +407,11 @@ export function BasicsFields({
   );
 }
 
-export function StrategyFields({ form, onChange }: FormProps) {
+export function StrategyFields({
+  form,
+  onChange,
+  personas,
+}: FormProps & { personas: { id: string; name: string; status: string }[] }) {
   const mission = isMissionType(form.campaignType);
   return (
     <>
@@ -398,6 +421,8 @@ export function StrategyFields({ form, onChange }: FormProps) {
           <Check
             key={format}
             checked={form.formats.includes(format)}
+            // Still clickable when ticked, so a type change never leaves it stuck.
+            disabled={mission && DUO_FORMATS.includes(format) && !form.formats.includes(format)}
             onChange={(on) => onChange({ formats: toggled(form.formats, format, on) })}
           >
             {label(format)}
@@ -405,9 +430,32 @@ export function StrategyFields({ form, onChange }: FormProps) {
         ))}
         <span className="hint">
           The campaign takes turns between the ones you tick. Leave all empty for no fixed kind. Teasers and launch
-          posts come from the countdown planner.
+          posts come from the countdown planner. Debates and skits put two characters in one short video.
         </span>
       </fieldset>
+      {usesTwoCharacters(form) && (
+        <Field
+          label="Second character"
+          required
+          hint={
+            personas.some((persona) => persona.id !== form.personaId)
+              ? "Appears in the video and is labelled as AI too. Posts still go out only on the main persona's accounts."
+              : 'There is only one persona so far. Create another one on the Personas page first.'
+          }
+        >
+          <select value={form.guestPersonaId} onChange={(e) => onChange({ guestPersonaId: e.target.value })}>
+            <option value="">Select a character</option>
+            {personas
+              .filter((persona) => persona.id !== form.personaId)
+              .map((persona) => (
+                <option key={persona.id} value={persona.id} disabled={persona.status === 'ARCHIVED'}>
+                  {persona.name}
+                  {persona.status !== 'ACTIVE' ? ` (${label(persona.status).toLowerCase()})` : ''}
+                </option>
+              ))}
+          </select>
+        </Field>
+      )}
       <Field label="Main message" hint="The one idea every post should leave behind.">
         <textarea rows={2} value={form.mainMessage} onChange={(e) => onChange({ mainMessage: e.target.value })} />
       </Field>

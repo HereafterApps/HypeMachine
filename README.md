@@ -48,7 +48,7 @@ Persona -> Campaign -> Generate -> Guardrails -> (Video) -> Approve -> Publish -
   provider health.
 
 Not built (see the status section of [`docs/build-spec.md`](docs/build-spec.md)):
-automated posting to Instagram, TikTok, Facebook, Threads and WhatsApp (manual
+automated posting to TikTok, Facebook, Threads and WhatsApp (manual
 export by design), image-carousel generation, multi-user accounts and
 billing, hosting.
 

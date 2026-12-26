@@ -20,7 +20,7 @@ What an operator can do today:
 - Add several products, each with its own campaigns, budget and accounts, and
   filter approvals, content and results by product.
 - Build a persona (identity, voice, face, disclosure, memory) from a template
-  or from scratch, and connect its YouTube, X, LinkedIn, Telegram
+  or from scratch, and connect its YouTube, Instagram, X, LinkedIn, Telegram
   channel or Discord channel, then choose which products may post there.
 - Create a campaign with its goal, product, sources, guardrails and posting
   schedule.
@@ -29,9 +29,11 @@ What an operator can do today:
 - Have text posts, threads, replies and short videos generated on schedule or
   on demand. Short videos arrive as a finished vertical video with captions
   and an on-screen AI disclosure label.
+- Put two characters in one short video (a debate or a skit), both labelled as
+  AI.
 - Review everything in one approval queue: approve, edit, reject, regenerate
   ("funnier", "shorter", ...), or schedule.
-- Publish approved items automatically to YouTube, X, LinkedIn, Telegram and
+- Publish approved items automatically to YouTube, Instagram, X, LinkedIn, Telegram and
   Discord, or receive
   a ready-to-upload export bundle for every other platform.
 - See results, costs and what the system learned, and watch those learnings

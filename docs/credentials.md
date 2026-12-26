@@ -37,6 +37,7 @@ key is blank, which makes the system fall back to its keyless behavior.
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | Automatic YouTube Shorts upload and metrics | Google Cloud console, OAuth client (Web application), YouTube Data API v3 enabled |
 | `X_CLIENT_ID`, `X_CLIENT_SECRET` | Automatic X posts and metrics | developer.x.com, OAuth 2.0 Web App |
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | Automatic LinkedIn text posts | linkedin.com/developers, "Share on LinkedIn" product |
+| `INSTAGRAM_CLIENT_ID`, `INSTAGRAM_CLIENT_SECRET`, `INSTAGRAM_LOGIN_CONFIG_ID` | Automatic Instagram Reels and metrics | developers.facebook.com, business app with Facebook Login for Business (steps in `setup.md`) |
 | `DISCORD_WEBHOOK_URL` | Approval notifications in Discord | Discord channel settings, Integrations, Webhooks |
 | `SES_REGION`, `NOTIFY_EMAIL_FROM`, `NOTIFY_EMAIL_TO` | Approval notifications by email | AWS SES |
 | `S3_BUCKET`, `S3_REGION`, `S3_PREFIX`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | `STORAGE_DRIVER=s3` | AWS |
@@ -48,6 +49,7 @@ Built from `API_PUBLIC_URL`; the Settings page shows the exact values.
 - `<API_PUBLIC_URL>/oauth/youtube/callback`
 - `<API_PUBLIC_URL>/oauth/x/callback`
 - `<API_PUBLIC_URL>/oauth/linkedin/callback`
+- `<API_PUBLIC_URL>/oauth/instagram/callback`
 
 ## Where platform tokens live
 

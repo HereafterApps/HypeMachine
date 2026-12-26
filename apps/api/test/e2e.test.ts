@@ -166,6 +166,7 @@ interface FakeCall {
   body: string | null;
 }
 const platformCalls: FakeCall[] = [];
+const GRAPH = 'https://graph.facebook.com/v27.0';
 const YOUTUBE_SESSION_URL =
   'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=e2e-session-1';
 let tweetCounter = 1000;
@@ -240,6 +241,22 @@ const fakeFetch: typeof fetch = async (input, init) => {
   if (url.includes('api.telegram.org') && url.endsWith('/sendMessage')) {
     return json({ ok: true, result: { message_id: 55, chat: { id: -100123, username: 'e2e_news' } } });
   }
+  if (url.startsWith(`${GRAPH}/oauth/access_token`)) {
+    const long = url.includes('fb_exchange_token');
+    return json({ access_token: long ? 'ig-long' : 'ig-short', expires_in: long ? 5183944 : 3600 });
+  }
+  if (url.startsWith(`${GRAPH}/me/accounts`)) {
+    return json({ data: [{ id: 'page-1', name: 'E2E Page', access_token: 'ig-page-token' }] });
+  }
+  if (url.startsWith(`${GRAPH}/page-1`)) return json({ instagram_business_account: { id: 'ig-1' }, id: 'page-1' });
+  if (url === `${GRAPH}/ig-1/media`) {
+    return json({ id: 'box-1', uri: 'https://rupload.facebook.com/ig-api-upload/v27.0/box-1' });
+  }
+  if (url.startsWith('https://rupload.facebook.com/')) return json({ success: true });
+  if (url.startsWith(`${GRAPH}/box-1`)) return json({ status_code: 'FINISHED' });
+  if (url === `${GRAPH}/ig-1/media_publish`) return json({ id: 'reel-1' });
+  if (url.startsWith(`${GRAPH}/reel-1`)) return json({ permalink: 'https://www.instagram.com/reel/abc/' });
+  if (url.startsWith(`${GRAPH}/ig-1`)) return json({ username: 'e2e_steve_ig', name: 'E2E Steve' });
   return json({ error: `unexpected fake fetch: ${method} ${url}` }, 500);
 };
 
@@ -280,11 +297,14 @@ beforeAll(async () => {
       PIPELINE_TOKEN,
       X_CLIENT_ID: 'x-client-id',
       X_CLIENT_SECRET: 'x-client-secret',
+      INSTAGRAM_CLIENT_ID: 'ig-client-id',
+      INSTAGRAM_CLIENT_SECRET: 'ig-client-secret',
+      INSTAGRAM_LOGIN_CONFIG_ID: 'ig-config',
       YOUTUBE_CLIENT_ID: undefined,
       YOUTUBE_CLIENT_SECRET: undefined,
     },
     storage,
-    publishing: new PublishingRegistry(storage, { fetchImpl: fakeFetch }),
+    publishing: new PublishingRegistry(storage, { fetchImpl: fakeFetch, instagramPollIntervalMs: 1 }),
     fetchImpl: fakeFetch,
   });
   app = await buildServer(ctx);
@@ -872,11 +892,11 @@ describe('demo scenario (section 26): persona to campaign to generate to approve
 describe('platform accounts and automatic publishing (build-spec M3, fake platform APIs)', () => {
   it('stores manual accounts without ever returning token material', async () => {
     const manual = await api('POST', `/personas/${personaId}/accounts`, {
-      platform: 'INSTAGRAM',
-      handle: '@e2e_steve_ig',
+      platform: 'TIKTOK',
+      handle: '@e2e_steve_tt',
     });
     expect(manual.status).toBe(201);
-    expect(manual.body.handle).toBe('e2e_steve_ig');
+    expect(manual.body.handle).toBe('e2e_steve_tt');
     expect(manual.body.authStatus).toBe('MANUAL');
     expect(manual.body.hasToken).toBe(false);
 
@@ -885,7 +905,7 @@ describe('platform accounts and automatic publishing (build-spec M3, fake platfo
     expect(serialized).not.toMatch(/Encrypted/);
 
     // Platforms with no API connection cannot start OAuth.
-    const noOauth = await api('POST', `/personas/${personaId}/accounts/oauth/instagram/start`);
+    const noOauth = await api('POST', `/personas/${personaId}/accounts/oauth/tiktok/start`);
     expect(noOauth.status).toBe(400);
     // YouTube OAuth is not configured in this test environment.
     const unconfigured = await api('POST', `/personas/${personaId}/accounts/oauth/youtube/start`);
@@ -1023,6 +1043,22 @@ describe('platform accounts and automatic publishing (build-spec M3, fake platfo
     expect(snippet.snippet.description).toContain('Virtual AI-driven professor character.');
     expect(platformCalls.some((c) => c.url === YOUTUBE_SESSION_URL && c.method === 'PUT')).toBe(true);
   }, 180_000);
+
+  it('connects Instagram through Meta and stores the Page token, which does not expire', async () => {
+    const start = await api('POST', `/personas/${personaId}/accounts/oauth/instagram/start`);
+    expect(start.status, JSON.stringify(start.body)).toBe(200);
+    const authorize = new URL(start.body.url);
+    expect(authorize.hostname).toBe('www.facebook.com');
+    expect(authorize.searchParams.get('config_id')).toBe('ig-config');
+    expect(authorize.searchParams.has('scope')).toBe(false);
+    const state = encodeURIComponent(authorize.searchParams.get('state')!);
+    const callback = await app.inject({ method: 'GET', url: `/oauth/instagram/callback?code=c1&state=${state}` });
+    expect(callback.statusCode, callback.body).toBe(200);
+
+    const account = await ctx.prisma.platformAccount.findFirstOrThrow({ where: { personaId, platform: 'INSTAGRAM' } });
+    expect(account).toMatchObject({ externalId: 'ig-1', handle: 'e2e_steve_ig', tokenExpiresAt: null });
+    expect(ctx.crypto.decrypt(account.accessTokenEncrypted!)).toBe('ig-page-token');
+  });
 
   it('a failed platform publish is retryable and can fall back to manual export', async () => {
     // Break the X API for one call.
@@ -1248,6 +1284,79 @@ describe('products: campaigns, account permissions, budget, countdown, waitlist'
   });
 });
 
+describe('two characters in one video', () => {
+  let host: string;
+  let guest: string;
+  let campaign: string;
+  const run = (extra: object = {}) =>
+    api('POST', `/generation/run/${campaign}`, { platform: 'INSTAGRAM', contentType: 'SHORT_VIDEO', ...extra });
+
+  it('needs a different second character and is refused for mission campaigns', async () => {
+    const persona = async (name: string, disclosureText: string) =>
+      (await api('POST', '/personas', { name, disclosureText })).body.id;
+    host = await persona('E2E Duo Host', 'Host is an AI character.');
+    guest = await persona('E2E Duo Guest', 'Guest is an AI character.');
+    const make = (extra: object) =>
+      api('POST', '/campaigns', {
+        personaId: host, name: 'Duo show', subject: 'e2e duo topic', campaignType: 'PRODUCT_HYPE',
+        formats: ['DEBATE', 'EXPLAINER'], ...extra,
+      });
+    expect((await make({})).status).toBe(400);
+    expect((await make({ guestPersonaId: host })).status).toBe(400);
+    expect((await make({ guestPersonaId: 'nobody' })).status).toBe(400);
+    const mission = await make({ guestPersonaId: guest, campaignType: 'DEBUNK', optimizationTarget: 'CLARITY' });
+    expect(mission.status).toBe(400);
+    const made = await make({ guestPersonaId: guest });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    campaign = made.body.id;
+    expect((await api('PATCH', `/campaigns/${campaign}`, { guestPersonaId: null })).status).toBe(400);
+  });
+
+  it('keeps debates out of text posts', async () => {
+    const text = await run({ platform: 'X', contentType: 'TEXT_POST' });
+    expect(text.body.content.format).toBe('EXPLAINER');
+    expect(text.body.content.guestPersonaId).toBeNull();
+    expect((await run({ platform: 'X', contentType: 'TEXT_POST', format: 'DEBATE' })).status).toBe(409);
+  });
+
+  it('renders both characters, discloses both and posts the Reel from the host account', async (test) => {
+    const draft = (await run({ format: 'DEBATE' })).body.content;
+    expect(draft.status).toBe('PENDING_APPROVAL');
+    expect(draft.guestPersonaId).toBe(guest);
+    expect(draft.script).toContain('E2E Duo Guest:');
+
+    const broken = await api('PATCH', `/content/${draft.id}`, { script: 'Nobody says who is talking.' });
+    expect(broken.status).toBe(400);
+    const review = await api('GET', `/approvals/${draft.id}`);
+    const label =
+      'E2E Duo Host and E2E Duo Guest are both AI characters. Host is an AI character. Guest is an AI character.';
+    expect(review.body.disclosureText).toBe(label);
+
+    if (!videoAvailable) return test.skip();
+    // The queue workers are running by now, so the render is already under way.
+    await expect
+      .poll(async () => (await api('GET', `/content/${draft.id}`)).body.videoAsset.status, { timeout: 120_000, interval: 500 })
+      .toBe('COMPLETE');
+    await api('POST', `/personas/${host}/accounts`, {
+      platform: 'INSTAGRAM', handle: 'duo', externalId: 'ig-1', accessToken: 'host-token',
+    });
+    const approved = await api('POST', `/approvals/${draft.id}/approve`, {});
+    expect(approved.body.status, JSON.stringify(approved.body)).toBe('PUBLISHED');
+    const setup = platformCalls.filter((c) => c.url === `${GRAPH}/ig-1/media`).at(-1)!;
+    expect(setup.headers.authorization).toBe('Bearer host-token');
+    const form = new URLSearchParams(setup.body!);
+    expect(form.get('is_ai_generated')).toBe('true');
+    expect(form.get('caption')).toContain(label);
+    const published = await api('GET', `/content/${draft.id}`);
+    expect(published.body.publishedPost.platformUrl).toBe('https://www.instagram.com/reel/abc/');
+  }, 180_000);
+
+  it('a guest pushing the same subject on their own account is still coordination (section 2.4)', async () => {
+    const own = await api('POST', '/campaigns', { personaId: guest, name: 'Echo', subject: 'e2e duo topic' });
+    expect(own.status).toBe(409);
+  });
+});
+
 describe('control-room rollups', () => {
   it('dashboard, analytics, calendar, costs, providers, templates and assets respond with real data', async () => {
     const dashboard = await api('GET', '/dashboard');
@@ -1276,10 +1385,10 @@ describe('control-room rollups', () => {
     const providers = await api('GET', '/settings/providers');
     expect(providers.body.pipeline.reachable).toBe(true);
     expect(providers.body.publishing.implemented).toEqual(
-      expect.arrayContaining(['YOUTUBE', 'X', 'LINKEDIN']),
+      expect.arrayContaining(['YOUTUBE', 'X', 'LINKEDIN', 'INSTAGRAM']),
     );
     expect(providers.body.publishing.manualOnly).toEqual(
-      expect.arrayContaining(['INSTAGRAM', 'TIKTOK', 'WHATSAPP']),
+      expect.arrayContaining(['TIKTOK', 'WHATSAPP']),
     );
     expect(providers.body.publishing.oauth.find((o: any) => o.platform === 'X').configured).toBe(true);
     expect(providers.body.video.renderer.available).toBe(videoAvailable);

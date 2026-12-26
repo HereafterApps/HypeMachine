@@ -246,3 +246,22 @@ def test_guardrails_engine_direct():
     assert result.passed is True  # advocacy checks scoped to political missions
 
     assert text_similarity("a b c d e f", "a b c d e f") == 1.0
+
+
+def test_two_character_video_labels_every_line_and_discloses_both():
+    from hype_pipeline.prompts import build_platform_context, build_system_prompt
+    from hype_pipeline.providers import StubProvider
+    from hype_pipeline.schemas import PersonaContext
+
+    host = PersonaContext(name="Steve", disclosureText="Steve is AI.")
+    guest = PersonaContext(name="Dr. Mia", disclosureText="Mia is AI.")
+    system = build_system_prompt(host, guest)
+    assert "Steve is AI." in system and "Mia is AI." in system
+    assert "Second character" not in build_system_prompt(host)
+
+    context = build_platform_context(
+        "INSTAGRAM", "SHORT_VIDEO", "DEBATE", speakers=("Steve", "Dr. Mia")
+    )
+    assert "Both are openly AI" in context
+    script = StubProvider()._duo_script("Steve", "Dr. Mia")
+    assert all(line.startswith(("Steve: ", "Dr. Mia: ")) for line in script.splitlines())

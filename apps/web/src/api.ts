@@ -365,6 +365,8 @@ export interface Campaign {
   productId: string | null;
   /** Kinds of post the campaign takes turns between; empty means no fixed kind. */
   formats: string[];
+  /** Second character for debates and skits. */
+  guestPersonaId: string | null;
   name: string;
   slug: string;
   status: string;
@@ -539,6 +541,8 @@ export interface ContentItem {
   createdAt: string;
   updatedAt: string;
   persona?: { name: string };
+  /** Second character, in debates and skits only. */
+  guestPersona?: { id: string; name: string; disclosureText?: string } | null;
   campaign?: { name: string; product?: ProductRef | null };
   videoAsset?: VideoAsset | null;
   approvals?: Approval[];
@@ -547,6 +551,8 @@ export interface ContentItem {
 
 /** GET /approvals/:id */
 export interface ContentDetail extends ContentItem {
+  /** The AI label exactly as it is published, covering both characters if there are two. */
+  disclosureText: string;
   persona: Persona;
   campaign: Campaign & { guardrailConfig: GuardrailConfig | null };
   videoAsset: VideoAsset | null;

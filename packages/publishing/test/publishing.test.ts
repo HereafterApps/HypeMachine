@@ -148,7 +148,7 @@ describe('PublishingRegistry', () => {
     const registry = new PublishingRegistry(tempStorage().storage);
     const connected = { ...baseInput, accessToken: 'tok', accountExternalId: 'abc123' };
 
-    for (const platform of ['TIKTOK', 'INSTAGRAM', 'FACEBOOK', 'THREADS', 'WHATSAPP'] as const) {
+    for (const platform of ['TIKTOK', 'FACEBOOK', 'THREADS', 'WHATSAPP'] as const) {
       const slot = registry.get(platform);
       expect(slot?.platform).toBe(platform);
       expect(slot?.isConfigured(connected)).toBe(false);
@@ -165,10 +165,11 @@ describe('PublishingRegistry', () => {
   it('lists which platforms have a real API transport', () => {
     const registry = new PublishingRegistry(tempStorage().storage);
 
-    expect(registry.implementedPlatforms()).toEqual(['YOUTUBE', 'X', 'LINKEDIN', 'DISCORD', 'TELEGRAM']);
+    expect(registry.implementedPlatforms()).toEqual([
+      'YOUTUBE', 'INSTAGRAM', 'X', 'LINKEDIN', 'DISCORD', 'TELEGRAM',
+    ]);
     expect(registry.manualOnlyPlatforms()).toEqual([
       'TIKTOK',
-      'INSTAGRAM',
       'FACEBOOK',
       'THREADS',
       'WHATSAPP',

@@ -3,21 +3,30 @@
 // VideoPipeline: script and storyboard in, finished MP4 out. Voice, avatar
 // and render providers are injected so each can be swapped or faked.
 
-import { stat, writeFile } from 'node:fs/promises';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { estimateSpeechSeconds, toSrt } from './captions.js';
 import { createMediaProbe, type MediaInfo, type MediaProbe } from './media.js';
-import { buildVideoTimeline, canvasFor, isImagePath, planBrollOverlays } from './timeline.js';
+import {
+  buildVideoTimeline,
+  canvasFor,
+  isImagePath,
+  planBrollOverlays,
+  speakerCuts,
+  type DialogueTurn,
+} from './timeline.js';
 import {
   VideoPipelineError,
   type AspectRatio,
   type AvatarProvider,
+  type ProduceDialogue,
   type ProduceInput,
   type ProduceResult,
   type RenderProvider,
   type TimelineBase,
   type VideoStage,
   type VoiceProvider,
+  type VoiceRequest,
   type VoiceResult,
 } from './types.js';
 import { asPipelineError, collapseWhitespace, errorMessage, isFile, sleep } from './util.js';
@@ -40,6 +49,8 @@ export interface VideoPipelineOptions {
 const SHORTS_MAX_SECONDS = 180;
 // MP3 durations are estimates; a short tail keeps the last syllable from being clipped.
 const VOICE_TAIL_SECONDS = 0.3;
+/** Breath between two characters' turns. */
+const TURN_GAP_SECONDS = 0.2;
 const AVATAR_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const AVATAR_FILE = 'avatar.mp4';
 const SUBTITLES_FILE = 'subtitles.srt';
@@ -87,7 +98,8 @@ export class VideoPipeline {
 
     try {
       const warnings: string[] = [];
-      const script = collapseWhitespace(input.script ?? '');
+      const { dialogue } = input;
+      const script = collapseWhitespace(dialogue ? dialogue.lines.map((l) => l.text).join(' ') : (input.script ?? ''));
       if (!script) throw new VideoPipelineError('The script is empty.', 'SETUP');
       const disclosureText = collapseWhitespace(input.disclosureText ?? '');
       if (!disclosureText) {
@@ -112,12 +124,15 @@ export class VideoPipeline {
       }
 
       await enter('VOICE');
-      const voice = await this.generateVoice(script, input.voiceId, workDir, warnings);
+      const spoken = dialogue ? await this.generateDialogue(dialogue, workDir, warnings) : null;
+      const voice = spoken?.voice ?? (await this.generateVoice({ text: script, voiceId: input.voiceId, outDir: workDir }, warnings));
 
       let avatarOutcome = NO_AVATAR;
       let avatarName: string | null = null;
       const avatar = this.avatar;
-      if (avatar) {
+      if (avatar && dialogue) {
+        warnings.push(`Two-character videos use each character's picture; the ${avatar.name} talking avatar was not used.`);
+      } else if (avatar) {
         const avatarId = input.avatarId?.trim() || avatar.defaultAvatarId?.trim() || '';
         if (!(await avatar.isAvailable())) {
           warnings.push(`Avatar provider "${avatar.name}" is not available; used a still image instead.`);
@@ -158,7 +173,18 @@ export class VideoPipeline {
         }
         return absolute;
       };
-      const faceImage = await usable(assets.faceImagePath, 'Face image', 'picture');
+      const hostImage = await usable(dialogue?.speakers[0].imagePath, `Picture of ${dialogue?.speakers[0].name}`, 'picture');
+      const guestImage = await usable(dialogue?.speakers[1].imagePath, `Picture of ${dialogue?.speakers[1].name}`, 'picture');
+      // Both or neither: one face must not stay on screen while the other talks.
+      const bothPictured = hostImage !== null && guestImage !== null;
+      if (dialogue && !bothPictured) {
+        warnings.push('Both characters need a face picture to be shown talking; the video uses a plain background instead.');
+      }
+      const faceImage = dialogue
+        ? bothPictured
+          ? hostImage
+          : null
+        : await usable(assets.faceImagePath, 'Face image', 'picture');
       const backgroundImage = await usable(assets.backgroundImagePath, 'Background image', 'picture');
       const stillImage = faceImage ?? backgroundImage;
       const musicPath = await usable(assets.musicPath, 'Music track', 'sound');
@@ -178,7 +204,7 @@ export class VideoPipeline {
       let base: TimelineBase = { kind: 'background' };
       let useBaseAudio = false;
       let speechSec = voice.durationSec;
-      let durationSec = voice.audioPath ? voice.durationSec + VOICE_TAIL_SECONDS : voice.durationSec;
+      let durationSec = voice.audioPath || spoken?.turns.some((turn) => turn.audioPath) ? voice.durationSec + VOICE_TAIL_SECONDS : voice.durationSec;
       if (avatarOutcome.videoPath && avatar) {
         avatarName = avatar.name;
         if (avatarOutcome.info?.hasAudio) {
@@ -219,7 +245,12 @@ export class VideoPipeline {
         script,
         disclosureText,
         base,
-        overlays: broll.overlays,
+        turns: spoken?.turns,
+        // Product footage goes on top of whoever is talking.
+        overlays: [
+          ...(spoken && bothPictured && guestImage ? speakerCuts(spoken.turns, guestImage, durationSec) : []),
+          ...broll.overlays,
+        ],
         voicePath: voice.audioPath,
         useBaseAudio,
         musicPath,
@@ -268,18 +299,13 @@ export class VideoPipeline {
    * A provider that is available but fails stops the run: the caller either
    * retries (transient) or has a configuration problem to fix.
    */
-  private async generateVoice(
-    script: string,
-    voiceId: string | undefined,
-    outDir: string,
-    warnings: string[],
-  ): Promise<VoiceResult> {
+  private async generateVoice(request: VoiceRequest, warnings: string[]): Promise<VoiceResult> {
     let provider = this.voice;
     if (!(await provider.isAvailable())) {
       warnings.push(`Voice provider "${provider.name}" is not available; the video was produced without a voiceover.`);
       provider = new SilentVoiceProvider();
     }
-    const result = await provider.generate({ text: script, voiceId, outDir });
+    const result = await provider.generate(request);
     warnings.push(...(result.warnings ?? []));
 
     if (result.audioPath !== null && !(await isFile(result.audioPath))) {
@@ -289,13 +315,64 @@ export class VideoPipeline {
       );
     }
     if (!Number.isFinite(result.durationSec) || result.durationSec <= 0) {
-      const estimated = estimateSpeechSeconds(script);
+      const estimated = estimateSpeechSeconds(request.text);
       warnings.push(
         `Voice provider "${result.provider}" reported no usable duration; estimated ${estimated}s from the script.`,
       );
       return { ...result, durationSec: estimated };
     }
     return result;
+  }
+
+  /** Speaks a two-character script turn by turn and places the turns one after another. */
+  private async generateDialogue(
+    dialogue: ProduceDialogue,
+    workDir: string,
+    warnings: string[],
+  ): Promise<{ voice: VoiceResult; turns: DialogueTurn[] }> {
+    const [host, guest] = dialogue.speakers;
+    const turns: DialogueTurn[] = [];
+    const notes = new Set<string>();
+    const providers = new Set<string>();
+    let costUsd = 0;
+    let clock = 0;
+    for (const [position, line] of dialogue.lines.entries()) {
+      // Providers use fixed file names, so each turn gets its own folder.
+      const outDir = join(workDir, `turn-${position + 1}`);
+      await mkdir(outDir, { recursive: true });
+      const speaker = dialogue.speakers[line.speaker];
+      const lineNotes: string[] = [];
+      const result = await this.generateVoice(
+        { text: line.text, voiceId: speaker.voiceId, alternate: line.speaker === 1, outDir },
+        lineNotes,
+      );
+      // The same note would otherwise repeat for every turn.
+      for (const note of lineNotes) notes.add(note);
+      providers.add(result.provider);
+      costUsd += result.costUsd;
+      turns.push({
+        speaker: line.speaker,
+        name: speaker.name,
+        text: line.text,
+        startSec: clock,
+        endSec: clock + result.durationSec,
+        audioPath: result.audioPath,
+      });
+      clock += result.durationSec + TURN_GAP_SECONDS;
+    }
+    if (providers.has('elevenlabs') && (host.voiceId ?? '') === (guest.voiceId ?? '')) {
+      notes.add(`${host.name} and ${guest.name} have the same voice; set a voice id on each character.`);
+    }
+    warnings.push(...notes);
+    return {
+      voice: {
+        audioPath: null,
+        durationSec: turns[turns.length - 1]?.endSec ?? 0,
+        provider: [...providers].join('+'),
+        costUsd,
+      },
+      turns,
+    };
   }
 
   /**

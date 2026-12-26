@@ -66,7 +66,28 @@ FORMAT_RULES: dict[str, str] = {
         "Launch post: say what is available now, who it is for, and the one next step. "
         "No false scarcity or invented numbers."
     ),
+    "DEBATE": (
+        "Debate: two AI characters disagree about one small, fun question and answer each other. "
+        "Both get a fair point, nobody insults anyone, and it ends by asking viewers which side "
+        "they take. Never debate politics, religion, health or real people."
+    ),
+    "SKIT": (
+        "Skit: two AI characters play out one short funny situation with a setup, a turn and a "
+        "punchline. It is clearly staged; never present either of them as a real customer or passer-by."
+    ),
 }
+
+
+def build_duo_rules(host: str, guest: str) -> str:
+    return "\n".join(
+        [
+            f"Two characters: {host} | {guest}",
+            f'Write the script as spoken turns, one per line, each starting with "{host}:" or "{guest}:".',
+            "6 to 12 short turns, both characters speak, at most 45 seconds in total.",
+            "Only spoken words: no stage directions, no sound effects, no narrator.",
+            "Both are openly AI. Neither may claim to be human, a customer or an independent voice.",
+        ]
+    )
 
 CAMPAIGN_TYPE_RULES: dict[str, str] = {
     "DEBUNK": "\n".join(
@@ -115,7 +136,7 @@ def build_persona_context(persona: PersonaContext) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def build_system_prompt(persona: PersonaContext) -> str:
+def build_system_prompt(persona: PersonaContext, guest: PersonaContext | None = None) -> str:
     return "\n".join(
         [
             'You are the content engine for a disclosed virtual creator ("persona"). You write content that the',
@@ -126,6 +147,7 @@ def build_system_prompt(persona: PersonaContext) -> str:
             "- Every piece of content goes through human approval before publishing — flag anything risky in riskNotes.",
             "",
             build_persona_context(persona),
+            *(["", "# Second character in this video", build_persona_context(guest)] if guest else []),
         ]
     )
 
@@ -185,9 +207,12 @@ def build_platform_context(
     content_type: str,
     content_format: str | None = None,
     format_notes: str | None = None,
+    speakers: tuple[str, str] | None = None,
 ) -> str:
     rule = FORMAT_RULES.get(content_format or "")
     show = ["# Format", rule, *([format_notes] if format_notes else [])] if rule else []
+    if speakers:
+        show.append(build_duo_rules(*speakers))
     return "\n".join(
         [
             "# Platform",

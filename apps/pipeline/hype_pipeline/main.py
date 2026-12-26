@@ -82,7 +82,7 @@ def health() -> dict:
 
 @app.post("/generate", response_model=GenerateResponse, dependencies=[Depends(require_token)])
 def generate(request: GenerateRequest) -> GenerateResponse:
-    system_prompt = build_system_prompt(request.persona)
+    system_prompt = build_system_prompt(request.persona, request.guest)
     campaign_context = build_campaign_context(
         request.campaign,
         allowed_claims=request.policy.allowedClaims,
@@ -92,7 +92,11 @@ def generate(request: GenerateRequest) -> GenerateResponse:
     user_prompt = build_generation_prompt(
         campaign_context=campaign_context,
         platform_context=build_platform_context(
-            request.platform, request.contentType, request.contentFormat, request.formatNotes
+            request.platform,
+            request.contentType,
+            request.contentFormat,
+            request.formatNotes,
+            speakers=(request.persona.name, request.guest.name) if request.guest else None,
         ),
         output_kind=request.outputKind,
         include_plug=request.includePlug,

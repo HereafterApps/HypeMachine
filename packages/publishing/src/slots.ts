@@ -35,10 +35,6 @@ export class TikTokProvider extends ManualOnlyProvider {
   readonly platform = 'TIKTOK' as const;
 }
 /** Manual export only: automated posting risks an account ban. */
-export class InstagramProvider extends ManualOnlyProvider {
-  readonly platform = 'INSTAGRAM' as const;
-}
-/** Manual export only: automated posting risks an account ban. */
 export class FacebookProvider extends ManualOnlyProvider {
   readonly platform = 'FACEBOOK' as const;
 }

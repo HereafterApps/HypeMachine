@@ -160,6 +160,7 @@ class GenerateRequest(BaseModel):
     platform: str
     contentType: str
     persona: PersonaContext
+    guest: Optional[PersonaContext] = None
     campaign: CampaignContext
     policy: GuardrailPolicy
     includePlug: Optional[bool] = None

@@ -42,6 +42,8 @@ export interface PipelineGenerateRequest {
   platform: string;
   contentType: string;
   persona: PipelinePersonaContext;
+  /** Second character of a DEBATE or SKIT. */
+  guest?: PipelinePersonaContext | null;
   campaign: PipelineCampaignContext;
   policy: GuardrailPolicy;
   includePlug?: boolean | null;

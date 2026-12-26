@@ -121,13 +121,13 @@ export const PLATFORMS = [
 ] as const;
 
 /** Platforms with an automatic (OAuth + API) connection. */
-export const OAUTH_PLATFORMS = ['YOUTUBE', 'X', 'LINKEDIN'] as const;
+export const OAUTH_PLATFORMS = ['YOUTUBE', 'INSTAGRAM', 'X', 'LINKEDIN'] as const;
 /** Own channels that post through a bot token (Telegram) or a webhook (Discord). */
 export const CHANNEL_PLATFORMS = ['TELEGRAM', 'DISCORD'] as const;
 /** Everything that can post on its own once an account is linked. */
 export const AUTO_PLATFORMS = [...OAUTH_PLATFORMS, ...CHANNEL_PLATFORMS] as const;
 /** Platforms that are deliberately manual-export only. */
-export const MANUAL_ONLY_PLATFORMS = ['TIKTOK', 'INSTAGRAM', 'FACEBOOK', 'THREADS', 'WHATSAPP'] as const;
+export const MANUAL_ONLY_PLATFORMS = ['TIKTOK', 'FACEBOOK', 'THREADS', 'WHATSAPP'] as const;
 /** Destinations a schedule or one-off generation can target. */
 export const TARGET_PLATFORMS = [...AUTO_PLATFORMS, ...MANUAL_ONLY_PLATFORMS, 'MANUAL_EXPORT'] as const;
 
@@ -155,7 +155,9 @@ export const SCHEDULE_CONTENT_TYPES = ['SHORT_VIDEO', 'TEXT_POST', 'THREAD', 'WH
 export const REPLY_CONTENT_TYPES: readonly string[] = ['REPLY', 'DM_REPLY', 'WHATSAPP_MESSAGE'];
 
 /** Kinds of post a campaign takes turns between. */
-export const CAMPAIGN_FORMATS = ['CHARACTER_SHOW', 'EXPLAINER', 'QA', 'STORY'] as const;
+export const CAMPAIGN_FORMATS = ['CHARACTER_SHOW', 'EXPLAINER', 'QA', 'STORY', 'DEBATE', 'SKIT'] as const;
+/** Two characters in one short video. */
+export const DUO_FORMATS: readonly string[] = ['DEBATE', 'SKIT'];
 /** The countdown planner picks the last two by itself. */
 export const CONTENT_FORMATS = [...CAMPAIGN_FORMATS, 'TEASER', 'LAUNCH'] as const;
 export const COUNTDOWN_CONTENT_TYPES = ['SHORT_VIDEO', 'TEXT_POST', 'THREAD'] as const;

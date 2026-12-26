@@ -31,6 +31,8 @@ export interface VoiceRequest {
   style?: string;
   /** 1 is normal pace. */
   speed?: number;
+  /** The second character: a provider that cannot take `voiceId` picks another voice if it has one. */
+  alternate?: boolean;
   /** Existing directory the audio file is written into. */
   outDir: string;
 }
@@ -100,6 +102,8 @@ export interface CaptionCue {
   startSec: number;
   endSec: number;
   text: string;
+  /** Who is talking; only set when a video has two characters. */
+  speaker?: string;
 }
 
 export type TimelineBase =
@@ -121,6 +125,8 @@ export interface TimelineOverlay {
 export interface TimelineAudio {
   /** Voiceover file; null renders silence unless `useBaseAudio` is set. */
   voicePath: string | null;
+  /** One file per spoken turn (two-character videos); used instead of `voicePath`. */
+  voiceParts?: { path: string; startSec: number }[];
   /** Take the voiceover from the base video's own audio track (lip-synced avatar clips). */
   useBaseAudio: boolean;
   musicPath: string | null;
@@ -174,12 +180,27 @@ export interface ProduceAssets {
   logoPath?: string;
 }
 
+/** A two-character video: who the characters are, and their turns in order. */
+export interface ProduceDialogue {
+  speakers: readonly [DialogueSpeaker, DialogueSpeaker];
+  lines: readonly { speaker: 0 | 1; text: string }[];
+}
+
+export interface DialogueSpeaker {
+  name: string;
+  voiceId?: string;
+  /** Photo or short clip shown while this character talks. */
+  imagePath?: string;
+}
+
 export interface ProduceInput {
   /** Existing directory; all intermediates and outputs are written here. */
   workDir: string;
   title?: string | null;
   hook?: string | null;
   script: string;
+  /** Set for two characters: spoken instead of `script`. */
+  dialogue?: ProduceDialogue;
   caption?: string | null;
   /** Burned in as a small persistent on-screen label (AI disclosure is mandatory). */
   disclosureText: string;

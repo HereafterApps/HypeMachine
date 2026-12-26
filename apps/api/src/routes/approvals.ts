@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { APPROVAL_ACTIONS } from '@hype/core';
+import { APPROVAL_ACTIONS, contentDisclosure } from '@hype/core';
 import type { AppContext } from '../context.js';
 import { ApprovalService } from '../services/approval-service.js';
 
@@ -17,6 +17,7 @@ export function approvalRoutes(ctx: AppContext) {
         },
         include: {
           persona: { select: { name: true } },
+          guestPersona: { select: { id: true, name: true } },
           campaign: { select: { name: true, product: { select: { id: true, name: true } } } },
           videoAsset: true,
         },
@@ -28,15 +29,17 @@ export function approvalRoutes(ctx: AppContext) {
     app.get('/approvals/:id', async (request) => {
       const { id } = request.params as { id: string };
       // Approval detail page (§6.9): content + guardrail checklist + history.
-      return ctx.prisma.generatedContent.findUniqueOrThrow({
+      const content = await ctx.prisma.generatedContent.findUniqueOrThrow({
         where: { id },
         include: {
           persona: true,
+          guestPersona: { select: { id: true, name: true, disclosureText: true } },
           campaign: { include: { guardrailConfig: true } },
           videoAsset: true,
           approvals: { orderBy: { createdAt: 'desc' } },
         },
       });
+      return { ...content, disclosureText: contentDisclosure(content) };
     });
 
     app.post('/approvals/:id/approve', async (request) => {
